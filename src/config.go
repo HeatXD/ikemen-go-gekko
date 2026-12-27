@@ -203,12 +203,14 @@ type Config struct {
 		} `ini:"survival"`
 	} `ini:"Arcade"`
 	Netplay struct {
-		ListenPort      int                `ini:"ListenPort"`
-		SyncTimeout     int                `ini:"SyncTimeout" sync:"host"`
-		LoadingTimeout  int                `ini:"LoadingTimeout" sync:"host"`
-		RollbackNetcode bool               `ini:"RollbackNetcode" sync:"strict"`
-		IP              map[string]string  `ini:"IP" insensitivekeys:"false"`
-		Rollback        RollbackProperties `ini:"Rollback"`
+		ListenPort     int                `ini:"ListenPort"`
+		SyncTimeout    int                `ini:"SyncTimeout" sync:"host"`
+		LoadingTimeout int                `ini:"LoadingTimeout" sync:"host"`
+		Spectators     int                `ini:"Spectators"`
+		SpectatorDelay int                `ini:"SpectatorDelay" sync:"host"`
+		ShowStats      bool               `ini:"ShowStats"`
+		IP             map[string]string  `ini:"IP" insensitivekeys:"false"`
+		Rollback       RollbackProperties `ini:"Rollback"`
 	} `ini:"Netplay"`
 	Input struct {
 		ButtonAssist               bool    `ini:"ButtonAssist" sync:"host"`
@@ -339,6 +341,12 @@ func (c *Config) normalize() {
 	c.SetValueUpdate("Options.Tag.Min", int(Clamp(int32(c.Options.Tag.Min), 2, int32(MaxSimul))))
 	c.SetValueUpdate("Video.Framerate", int(Clamp(int32(c.Video.Framerate), 1, 840)))
 	c.SetValueUpdate("Netplay.ListenPort", int(Clamp(int32(c.Netplay.ListenPort), 1, 65535)))
+	c.SetValueUpdate("Netplay.Spectators", Clamp(c.Netplay.Spectators, 0, maxSpectators))
+	c.SetValueUpdate("Netplay.SpectatorDelay", Clamp(c.Netplay.SpectatorDelay, 0, maxSpectatorDelay))
+	c.SetValueUpdate("Netplay.Rollback.FrameDelay", Clamp(c.Netplay.Rollback.FrameDelay, 0, maxFrameDelay))
+	c.SetValueUpdate("Netplay.Rollback.PredictionWindow", Clamp(c.Netplay.Rollback.PredictionWindow, 0, maxPredictionWindow))
+	c.SetValueUpdate("Netplay.Rollback.Runahead", Clamp(c.Netplay.Rollback.Runahead, 0, maxRunahead))
+	c.SetValueUpdate("Netplay.Rollback.DesyncTestFrames", Clamp(c.Netplay.Rollback.DesyncTestFrames, 0, maxPredictionWindow))
 
 	// Options that determine allocation sizes should not be negative
 	// Update: AfterImageMax no longer does, but it's good to keep it in mind

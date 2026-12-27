@@ -313,18 +313,16 @@ type System struct {
 	charVarsBackup     map[int]CharVarBackup
 	shaderRefCount     map[string]int
 
-	statePool       GameStatePool
-	commandLists    []*CommandList
-	arenaSaveMap    map[int]*arena.Arena
-	arenaLoadMap    map[int]*arena.Arena
-	rollbackStateID int
-	savePool        GameStatePool
-	loadPool        GameStatePool
-	rollback        RollbackSystem
-	rollbackConfig  RollbackProperties
-	saveState       *GameState
-	saveStateFlag   bool
-	loadStateFlag   bool
+	statePool     GameStatePool
+	commandLists  []*CommandList
+	arenaSaveMap  map[int]*arena.Arena
+	arenaLoadMap  map[int]*arena.Arena
+	savePool      GameStatePool
+	loadPool      GameStatePool
+	rollback      RollbackSystem
+	saveState     *GameState
+	saveStateFlag bool
+	loadStateFlag bool
 
 	// Match loop variables
 	roundBackup RoundStartBackup
@@ -536,8 +534,10 @@ func (s *System) shutdown() {
 	if !sys.gameEnd {
 		sys.gameEnd = true
 	}
-	if sys.rollback.session != nil && sys.rollback.session.recording != nil {
-		sys.rollback.session.SaveReplay()
+	if s.rollback.netConnection != nil {
+		s.rollback.netConnection.Close()
+	} else if s.netConnection != nil {
+		s.netConnection.Close()
 	}
 	gfx.Close()
 	s.window.Close()
@@ -867,13 +867,22 @@ func (s *System) await(fps int) bool {
 	s.runMainThreadTask()
 
 	now := time.Now()
+	if s.replayFile != nil && s.replayFile.catchingUp() {
+		s.redrawWait.nextTime = now
+		s.frameSkip = now.Sub(s.redrawWait.lastDraw) < catchUpRedraw
+		if !s.frameSkip {
+			s.redrawWait.lastDraw = now
+		}
+		s.eventUpdate()
+		return !s.gameEnd
+	}
 	diff := s.redrawWait.nextTime.Sub(now)
 
 	var waitDuration time.Duration
 
 	if s.rollback.session != nil {
 		// Use rollback backend value
-		waitDuration = s.rollback.session.loopTimer.usToWaitThisLoop()
+		waitDuration = s.rollback.frameDuration()
 	} else {
 		// Use the given argument
 		waitDuration = time.Second / time.Duration(fps)
@@ -890,7 +899,7 @@ func (s *System) await(fps int) bool {
 
 	switch {
 	case diff >= 0 && diff < waitDuration+2*time.Millisecond:
-		time.Sleep(diff)
+		s.waitUntil(now.Add(diff), waitDuration)
 		fallthrough
 	case now.Sub(s.redrawWait.lastDraw) > 250*time.Millisecond:
 		fallthrough
@@ -908,6 +917,33 @@ func (s *System) await(fps int) bool {
 	s.eventUpdate()
 
 	return !s.gameEnd
+}
+
+func (s *System) waitUntil(deadline time.Time, frame time.Duration) {
+	session := s.liveSession()
+	if session != nil {
+		for poll := networkPolls - 1; poll > 0; poll-- {
+			wait := time.Until(deadline.Add(-frame * time.Duration(poll) / networkPolls))
+			if wait <= 0 {
+				continue
+			}
+			time.Sleep(wait)
+			session.poll()
+		}
+	}
+	time.Sleep(time.Until(deadline))
+}
+
+func (s *System) liveSession() *netSession {
+	switch {
+	case s.rollback.netConnection != nil:
+		return s.rollback.netConnection.session
+	case s.netConnection != nil:
+		return s.netConnection.session
+	case s.replayFile != nil && s.replayFile.watch != nil:
+		return s.replayFile.watch.session
+	}
+	return nil
 }
 
 func (s *System) renderFrame() {
@@ -950,6 +986,7 @@ func (s *System) renderFrame() {
 		}
 		s.drawDebugText(logicState)
 	}
+	s.drawSessionStatus()
 }
 
 func (s *System) update() bool {
@@ -957,8 +994,7 @@ func (s *System) update() bool {
 
 	// preMatchTime normally follows the local UI clock until gameplay begins.
 	// Preserve the synchronized prematch time while rollback waits for its first frame.
-	rollbackMatchStarting := s.rollback.session != nil && s.rollback.netConnection != nil
-	if s.matchTime == 0 && !rollbackMatchStarting && s.replayFile == nil {
+	if s.matchTime == 0 && s.rollback.session == nil && s.replayFile == nil {
 		s.preMatchTime = s.frameCounter
 	}
 
@@ -997,8 +1033,8 @@ func (s *System) update() bool {
 		}
 	}
 
-	if s.replayFile != nil {
-		if s.anyHardButton() {
+	if s.replayFile != nil && s.rollback.session == nil {
+		if s.anyHardButton() && s.replayFile.watch == nil {
 			s.await(s.gameRenderSpeed() * 4)
 		} else {
 			s.await(s.gameRenderSpeed())
@@ -1183,11 +1219,11 @@ func (s *System) loadCancel() {
 	}
 }
 
-func (s *System) synchronize() error {
+func (s *System) synchronize(match bool) error {
 	if s.replayFile != nil {
-		s.replayFile.Synchronize()
+		return s.replayFile.Synchronize(match)
 	} else if s.netConnection != nil {
-		return s.netConnection.Synchronize()
+		return s.netConnection.Synchronize(match)
 	}
 	return nil
 }
@@ -1237,16 +1273,22 @@ func (s *System) anyHardButton() bool {
 }
 
 func (s *System) anyButton() bool {
-	if s.replayFile != nil {
-		return s.replayFile.AnyButton()
-	}
-	if s.netConnection != nil {
-		return s.netConnection.AnyButton()
-	}
-	if s.rollback.session != nil {
-		return s.rollback.anyButton()
+	if inputs := s.sessionInputs(); inputs != nil {
+		return inputs.anyButton()
 	}
 	return s.anyHardButton()
+}
+
+func (s *System) sessionInputs() *netFrame {
+	switch {
+	case s.rollback.session != nil:
+		return &s.rollback.inputs
+	case s.replayFile != nil:
+		return &s.replayFile.inputs
+	case s.netConnection != nil:
+		return &s.netConnection.inputs
+	}
+	return nil
 }
 
 func (s *System) buttonController(btns []string) int {
@@ -1614,11 +1656,7 @@ func (s *System) netplay() bool {
 }
 
 func (s *System) usesRollbackMatch() bool {
-	if s.replayFile != nil {
-		return false
-	}
-	return s.rollback.session != nil ||
-		(s.netConnection == nil && s.cfg.Netplay.Rollback.DesyncTestFrames > 0)
+	return s.netplay() || s.cfg.Netplay.Rollback.DesyncTestFrames > 0
 }
 
 func (s *System) escExit() bool {
@@ -4023,19 +4061,10 @@ func (s *System) runMatch() (reload bool) {
 	}()
 
 	// Synchronize with external inputs (netplay, replays, etc)
-	if err := s.synchronize(); err != nil {
+	if err := s.synchronize(true); err != nil {
 		LogMessage(err.Error())
 		s.esc = true
 		return false
-	}
-	if s.netConnection != nil {
-		defer func() {
-			// Keep delay-netplay alive across Turns character swaps;
-			// stopping here can desync nc.time before the next Synchronize().
-			if s.matchOver() || s.esc || s.endMatch || s.gameEnd || s.fightLoopEnd {
-				s.netConnection.Stop()
-			}
-		}()
 	}
 
 	// Setup characters
@@ -4214,16 +4243,6 @@ func (s *System) runMatch() (reload bool) {
 
 		// Update system. Break if update returns false (engine shutdown).
 		if !s.update() {
-			break
-		}
-
-		// Exit the replay match loop before EOF can reuse the last input sample.
-		if s.replayFile != nil && s.replayFile.file == nil {
-			break
-		}
-
-		// If player pressed esc during netplay
-		if s.esc && s.netConnection != nil {
 			break
 		}
 	}
@@ -4450,7 +4469,7 @@ func (s *System) gameRenderSpeed() int {
 }
 
 func (s *System) debugModeAllowed() bool {
-	if s.netConnection != nil || s.rollback.session != nil {
+	if s.netConnection != nil || s.rollback.netConnection != nil {
 		return false
 	}
 	return s.cfg.Debug.AllowDebugMode

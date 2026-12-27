@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-const MaxSaveStates = 8
-
 type GameState struct {
 	// Identifiers
 	bytes              []byte
@@ -63,9 +61,6 @@ type GameState struct {
 
 	commandLists  []*CommandList
 	matchMusicSel []*bgMusic
-
-	// Rollback
-	netTime int32
 }
 
 func NewGameState() *GameState {
@@ -79,13 +74,6 @@ func (gs *GameState) LoadState(stateID int) {
 	if gs == nil || !gs.saved {
 		sys.appendToConsole(fmt.Sprintf("%v: No game state available for loading", sys.tickCount))
 		return
-	}
-
-	if sys.rollback.session != nil {
-		// Replay recording follows the rollback timeline.
-		// Any frames from the abandoned speculative future must be discarded before restoring the frame cursor.
-		sys.rollback.session.TruncateReplayFrom(gs.netTime)
-		sys.rollback.session.netTime = gs.netTime
 	}
 
 	sys.arenaLoadMap[stateID] = arena.NewArena()
@@ -174,19 +162,9 @@ func (gs *GameState) LoadState(stateID int) {
 	}
 
 	// Stop all sounds if they started playing after the point of the save state
-	for i := range sys.soundChannels {
-		ch := &sys.soundChannels[i]
-		if ch.IsPlaying() && ch.timeStamp >= sys.gameTime() {
-			ch.Reset()
-		}
-	}
-	for i := range sys.charSoundChannels {
-		for j := range sys.charSoundChannels[i] {
-			ch := &sys.charSoundChannels[i][j]
-			if ch.IsPlaying() && ch.timeStamp >= sys.gameTime() {
-				ch.Reset()
-			}
-		}
+	sys.markStaleSounds()
+	if sys.rollback.session == nil {
+		sys.dropStaleSounds()
 	}
 
 	// Log state load
@@ -196,10 +174,6 @@ func (gs *GameState) LoadState(stateID int) {
 }
 
 func (gs *GameState) SaveState(stateID int) {
-	if sys.rollback.session != nil {
-		gs.netTime = sys.rollback.session.netTime
-	}
-
 	sys.arenaSaveMap[stateID] = arena.NewArena()
 	a := sys.arenaSaveMap[stateID]
 	gsp := &sys.savePool
@@ -232,7 +206,7 @@ func (gs *GameState) SaveState(stateID int) {
 	gs.stageState = stageRollbackState{}
 
 	// Character-controlled stage mutations need the full clone.
-	if sys.rollback.session != nil || sys.cfg.Netplay.Rollback.DesyncTestFrames > 0 {
+	if sys.rollback.session != nil {
 		if gs.stageCanMutate() || sys.cfg.Netplay.Rollback.SaveStageData {
 			gs.stageList, gs.stage = cloneStageList(a, gsp, sys.stageList, sys.stage)
 		} else {
@@ -452,7 +426,7 @@ func (gs *GameState) String() (str string) {
 	// Add match data
 	str = fmt.Sprintf("MatchTime %d CurRoundTime: %d RandSeed: %d\n",
 		gs.matchTime, gs.curRoundTime, gs.randseed)
-	str = fmt.Sprintf("ScorePoints: %v ComboCount: %v\n",
+	str += fmt.Sprintf("ScorePoints: %v ComboCount: %v\n",
 		gs.scorePoints, gs.comboCount)
 	str += fmt.Sprintf("RoundState RoundNo:%d Intro:%d WinSkipped:%t WinPoseTime:%d WinWaitTime:%d FinishType:%v SpecialFlag:0x%08x Wins:%v EffectiveLoss:%v SlowTime:%d WinTeam:%d\n",
 		gs.roundNo, gs.intro, gs.winskipped, gs.winposetime, gs.winwaittime, gs.finishType,

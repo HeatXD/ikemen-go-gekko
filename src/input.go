@@ -128,12 +128,15 @@ func OnKeyPressed(key Key, mk ModifierKey) {
 			return
 		}
 		sys.keyState[key] = true
+		if sys.rollback.playbackKey(key) {
+			return
+		}
 		sys.keyInput = key
 		escPressed := key == KeyEscape && (mk&ModCtrlAlt) == 0
 		sys.esc = sys.esc || escPressed
 		sys.escPending = sys.escPending || (sys.gameRunning && escPressed)
 		for k, v := range sys.shortcutScripts {
-			if !sys.motif.me.active && sys.netConnection == nil && (sys.replayFile == nil || !v.DebugKey) &&
+			if !sys.motif.me.active && sys.netConnection == nil && sys.rollback.netConnection == nil && (sys.replayFile == nil || !v.DebugKey) &&
 				//(!sys.paused || sys.frameStepFlag || v.Pause) &&
 				(sys.cfg.Debug.AllowDebugKeys || !v.DebugKey) {
 				v.Activate = v.Activate || k.Test(key, mk)
@@ -2683,17 +2686,9 @@ func (cl *CommandList) InputUpdate(char *Char, controller int) bool {
 				char.analogAxes = [6]float32{0, 0, 0, 0, 0, 0}
 			}
 		}
-	} else if sys.replayFile != nil {
-		buttons = sys.replayFile.readReplayInput(controller)
-		rawAxes := sys.replayFile.readReplayInputAnalog(controller)
-		axes = NormalizeAxes(&rawAxes)
-	} else if sys.netConnection != nil {
-		buttons = sys.netConnection.readNetInput(controller)
-		rawAxes := sys.netConnection.readNetInputAnalog(controller)
-		axes = NormalizeAxes(&rawAxes)
-	} else if sys.rollback.session != nil {
-		buttons = sys.rollback.readRollbackInput(controller)
-		rawAxes := sys.rollback.readRollbackInputAnalog(controller)
+	} else if inputs := sys.sessionInputs(); inputs != nil {
+		buttons = inputs.keys(controller)
+		rawAxes := inputs.analog(controller)
 		axes = NormalizeAxes(&rawAxes)
 	} else {
 		// If not AI, replay, or network, then it's a local human player

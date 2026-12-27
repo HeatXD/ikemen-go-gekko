@@ -985,6 +985,7 @@ type SoundChannel struct {
 	volResume          float32 // For pausing/unpausing
 	pauseVolumeApplied bool
 	keepOnMatchEnd     bool
+	stale              bool
 }
 
 // The old Stop() plus more
@@ -1011,6 +1012,7 @@ func (s *SoundChannel) Reset() {
 	s.volResume = 0
 	s.pauseVolumeApplied = false
 	s.keepOnMatchEnd = false
+	s.stale = false
 }
 
 func (s *SoundChannel) Play(sound *Sound, group, number, loop int32, freqmul float32, loopStart, loopEnd, startPosition int) {
@@ -1161,6 +1163,50 @@ func (s *SoundChannels) SetSize(size int32) {
 	}
 }
 
+func (s *SoundChannels) Resume(pid, chNo int32, sound *Sound) *SoundChannel {
+	if chNo < 0 || chNo >= sys.cfg.Sound.WavChannels {
+		chNo = -1
+	}
+	for i := range *s {
+		ch := &(*s)[i]
+		if ch.stale && ch.sound == sound && ch.playerID == pid && ch.channelNo == chNo && ch.timeStamp == sys.gameTime() {
+			ch.stale = false
+			return ch
+		}
+	}
+	return nil
+}
+
+func (s SoundChannels) markStale() {
+	for i := range s {
+		if s[i].IsPlaying() && s[i].timeStamp >= sys.gameTime() {
+			s[i].stale = true
+		}
+	}
+}
+
+func (s SoundChannels) dropStale() {
+	for i := range s {
+		if s[i].stale {
+			s[i].Reset()
+		}
+	}
+}
+
+func (s *System) markStaleSounds() {
+	s.soundChannels.markStale()
+	for i := range s.charSoundChannels {
+		s.charSoundChannels[i].markStale()
+	}
+}
+
+func (s *System) dropStaleSounds() {
+	s.soundChannels.dropStale()
+	for i := range s.charSoundChannels {
+		s.charSoundChannels[i].dropStale()
+	}
+}
+
 // Returns a channel with the requested logical ID
 func (s *SoundChannels) Request(pid int32, chNo int32, lowpriority bool, priority int32) *SoundChannel {
 	// Ensure capacity
@@ -1181,7 +1227,7 @@ func (s *SoundChannels) Request(pid int32, chNo int32, lowpriority bool, priorit
 			ch := &(*s)[i]
 			if ch.playerID == pid && ch.channelNo == chNo {
 				if ch.IsPlaying() {
-					if lowpriority || ch.sfx != nil && priority < ch.sfx.priority {
+					if !ch.stale && (lowpriority || ch.sfx != nil && priority < ch.sfx.priority) {
 						return nil
 					}
 					ch.Reset()
@@ -1198,6 +1244,16 @@ func (s *SoundChannels) Request(pid int32, chNo int32, lowpriority bool, priorit
 	for i := range *s {
 		ch := &(*s)[i]
 		if !ch.IsPlaying() {
+			ch.playerID = pid
+			ch.channelNo = chNo
+			return ch
+		}
+	}
+
+	for i := range *s {
+		ch := &(*s)[i]
+		if ch.stale {
+			ch.Reset()
 			ch.playerID = pid
 			ch.channelNo = chNo
 			return ch
@@ -1281,7 +1337,7 @@ func (s *SoundChannels) Get(pid int32, ch int32) *SoundChannel {
 			if channels[i].channelNo == ch {
 				// Match player ID. System sounds use a negative ID
 				if (pid < 0 && channels[i].playerID < 0) || (pid >= 0 && channels[i].playerID == pid) {
-					if channels[i].IsPlaying() {
+					if channels[i].IsPlaying() && !channels[i].stale {
 						return &channels[i]
 					}
 				}
@@ -1295,6 +1351,9 @@ func (s *SoundChannels) Get(pid int32, ch int32) *SoundChannel {
 func (s *SoundChannels) Play(sound *Sound, group, number, volumescale int32, pan float32, loopStart, loopEnd, startPosition int, keepOnMatchEnd ...bool) bool {
 	if sound == nil {
 		return false
+	}
+	if s.Resume(-1, -1, sound) != nil {
+		return true
 	}
 	c := s.Request(-1, -1, false, 0)
 	if c == nil {
@@ -1313,7 +1372,7 @@ func (s *SoundChannels) IsPlaying(sound *Sound) bool {
 	for i := range channels {
 		v := &channels[i]
 		if v.sound != nil && v.sound == sound {
-			if v.IsPlaying() {
+			if v.IsPlaying() && !v.stale {
 				return true
 			}
 		}

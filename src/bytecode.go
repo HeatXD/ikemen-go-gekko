@@ -12424,7 +12424,7 @@ func (sc matchRestart) Run(c *Char, _ []int32) bool {
 		}
 		return true
 	})
-	if sys.netConnection == nil && sys.replayFile == nil {
+	if !sys.netplay() {
 		if reloadFlag {
 			sys.reloadFlg = true
 		} else if !sys.matchResetFlg {

@@ -249,11 +249,8 @@ end
 if getCommandLineValue("-height") ~= nil then 
 	modifyGameOption('Video.GameHeight', getCommandLineValue("-height"))
 end
-if getCommandLineValue("-tcpport") ~= nil then
-	modifyGameOption('Netplay.ListenPort', getCommandLineValue("-tcpport"))
-end
-if getCommandLineValue("-udpport") ~= nil then
-	modifyGameOption('Netplay.Rollback.Port', getCommandLineValue("-udpport"))
+if getCommandLineValue("-port") ~= nil then
+	modifyGameOption('Netplay.ListenPort', getCommandLineValue("-port"))
 end
 
 -- Lua Hook System
@@ -1134,14 +1131,28 @@ function main.f_commandLine()
 		end
 	end
 	hook.run("main.f_commandLine", t, flags, t_teamMode, t_numChars, t_matchWins, t_params)
-	if flags['-ip'] ~= nil then
-		enterNetPlay(flags['-ip'])
+	if flags['-replay'] ~= nil then
+		if not enterReplay(flags['-replay']) or not synchronize() then
+			print(getSessionWarning())
+			os.exit()
+		end
+		refresh()
+	elseif flags['-ip'] ~= nil or flags['-watch'] ~= nil then
+		if flags['-watch'] ~= nil then
+			enterSpectate(flags['-watch'])
+		else
+			enterNetPlay(flags['-ip'])
+		end
 		while not connected() do
-			if esc() then
+			if esc() or getConnectionError() ~= '' then
+				print(getConnectionError())
 				exitNetPlay()
 				os.exit()
 			end
 			refresh()
+		end
+		if flags['-record'] ~= nil and flags['-watch'] == nil then
+			replayRecord(flags['-record'])
 		end
 		refresh()
 		if not synchronize() then
@@ -2249,15 +2260,47 @@ main.t_itemname = {
 		local doneSnd = motif[main.group].cursor.done.snd.serverconnect or motif[main.group].cursor.done.snd.default
 		sndPlay(motif.Snd, doneSnd[1], doneSnd[2])
 		hook.run("main.t_itemname", t, item)
-		if main.f_connect(gameOption('Netplay.IP.' .. t[item].itemname:gsub('^ip_', '')), t[item].displayname) then
+		local address = gameOption('Netplay.IP.' .. t[item].itemname:gsub('^ip_', ''))
+		local connected, full = main.f_connect(address, t[item].displayname)
+		if full then
+			connected = main.f_connect(address, t[item].displayname, true)
+			main.replayActive = connected
+		end
+		if connected and synchronize() then
+			enterSyncedNetplayMenu()
+		end
+		main.replayActive = false
+		replayStop()
+		exitNetPlay()
+		exitReplay()
+		showSessionWarning()
+		return nil
+	end,
+	--SERVER WATCH
+	['serverwatch'] = function(t, item)
+		main.f_waitForPreloads(true)
+		sndPlay(motif.Snd, motif[main.group].cursor.move.snd[1], motif[main.group].cursor.move.snd[2])
+		hook.run("main.t_itemname", t, item)
+		local address = main.f_drawInput(
+			motif[main.group].textinput.TextSpriteData,
+			motif[main.group].textinput.text.address,
+			motif[main.group],
+			motif[main.background],
+			motif[main.group].textinput.overlay.RectData
+		)
+		if not isValidIp(address) then
+			sndPlay(motif.Snd, motif[main.group].cancel.snd[1], motif[main.group].cancel.snd[2])
+			return nil
+		end
+		if main.f_connect(address, address, true) then
+			main.replayActive = true
 			if synchronize() then
 				enterSyncedNetplayMenu()
 			end
-			replayStop()
-			exitNetPlay()
-			exitReplay()
-			showSessionWarning()
+			main.replayActive = false
 		end
+		exitReplay()
+		showSessionWarning()
 		return nil
 	end,
 	--SERVER HOST
@@ -2273,8 +2316,8 @@ main.t_itemname = {
 			replayStop()
 			exitNetPlay()
 			exitReplay()
-			showSessionWarning()
 		end
+		showSessionWarning()
 		return nil
 	end,
 	--STORY MODE ARC
@@ -3130,13 +3173,23 @@ function main.f_replay()
 	end
 end
 
-function main.f_connect(server, str)
-	enterNetPlay(server)
+-- Returns whether the connection succeeded, and whether it failed because the host is full
+function main.f_connect(server, str, watch)
+	if watch then
+		if not enterSpectate(server) then
+			return false
+		end
+	elseif not enterNetPlay(server) then
+		return false
+	end
 	while not connected() do
-		if esc() or getInput(-1, motif.title_info.menu.cancel.key) then
+		local err, full = getConnectionError()
+		if err ~= '' or esc() or getInput(-1, motif.title_info.menu.cancel.key) then
 			sndPlay(motif.Snd, motif.title_info.cancel.snd[1], motif.title_info.cancel.snd[2])
 			exitNetPlay()
-			return false
+			exitReplay()
+			esc(false)
+			return false, full and not watch
 		end
 		--draw clearcolor
 		clearColor(motif[main.background].bgclearcolor[1], motif[main.background].bgclearcolor[2], motif[main.background].bgclearcolor[3])
@@ -3155,6 +3208,9 @@ function main.f_connect(server, str)
 		--draw layerno = 1 backgrounds
 		bgDraw(motif[main.background].BGDef, 1)
 		refresh()
+	end
+	if watch then
+		return true
 	end
 	replayRecord('save/replays/' .. os.date("%Y-%m-%d_%Hh%Mm%Ss") .. '.replay')
 	return true

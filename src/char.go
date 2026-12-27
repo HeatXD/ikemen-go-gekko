@@ -5576,11 +5576,11 @@ func (c *Char) isPlayerType() bool {
 
 func (c *Char) isHost() bool {
 	// Local play has no host
-	if sys.netConnection == nil && sys.replayFile == nil && sys.rollback.session == nil {
+	if !sys.netplay() {
 		return false
 	}
 
-	// Find first human player like in GetHostGuestRemap()
+	// Find first human player
 	// This doesn't seem ideal somehow, but it's better than not having it
 	// When you think about it, it's almost the same as just returning true for player 1
 	var host int
@@ -6448,6 +6448,10 @@ func (c *Char) playSound(params *PlaySndParams) {
 		crun = c.parent(false)
 	} else if c.inheritChannels == 2 && c.root(false) != nil {
 		crun = c.root(false)
+	}
+
+	if sys.charSoundChannels[crun.playerNo].Resume(crun.id, params.channel, s) != nil {
+		return
 	}
 
 	// Request a sound channel

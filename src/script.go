@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ikemen-engine/Ikemen-GO/netlink"
 	lua "github.com/yuin/gopher-lua"
 	"gopkg.in/ini.v1"
 )
@@ -2421,7 +2422,11 @@ func systemScriptInit(l *lua.LState) {
 		/*Check if the main menu network connection is established.
 		@function connected
 		@treturn boolean connected `true` if connected to a netplay peer, `false` otherwise.*/
-		l.Push(lua.LBool(sys.netConnection != nil && sys.netConnection.IsConnected())) // No need to check rollback here as this deals with the main menu connection
+		connected := sys.netConnection.IsConnected()
+		if sys.replayFile != nil && sys.replayFile.watch != nil {
+			connected = sys.replayFile.startWatching()
+		}
+		l.Push(lua.LBool(connected))
 		return 1
 	})
 	luaRegister(l, "continued", func(*lua.LState) int {
@@ -2443,7 +2448,8 @@ func systemScriptInit(l *lua.LState) {
 		/*Enter netplay as client or host.
 		@function enterNetPlay
 		@tparam string host Host address (IP or hostname). If an empty string, listen
-		  for an incoming connection; otherwise connect to the given host.*/
+		  for an incoming connection; otherwise connect to the given host.
+		@treturn boolean success `false` if the connection could not be started.*/
 		if sys.netConnection != nil {
 			l.RaiseError("\nConnection already established.\n")
 		}
@@ -2451,26 +2457,34 @@ func systemScriptInit(l *lua.LState) {
 		sys.chars = [len(sys.chars)][]*Char{}
 		sys.netConnection = NewNetConnection()
 
-		//Rollback only
-		if sys.cfg.Netplay.RollbackNetcode {
-			rs := NewRollbackSession(sys.cfg.Netplay.Rollback)
-			sys.rollback.session = &rs
-		}
-
+		var err error
 		if host := strArg(l, 1); host != "" {
-			//Rollback only
-			if sys.cfg.Netplay.RollbackNetcode {
-				sys.rollback.session.host = host
-			}
-
-			sys.netConnection.Connect(host, sys.cfg.Netplay.ListenPort)
+			err = sys.netConnection.Connect(host, sys.cfg.Netplay.ListenPort)
 		} else {
-			if err := sys.netConnection.Accept(sys.cfg.Netplay.ListenPort); err != nil {
-				l.RaiseError(err.Error())
-			}
+			err = sys.netConnection.Accept(sys.cfg.Netplay.ListenPort)
 		}
-
-		return 0
+		if err != nil {
+			sys.netConnection = nil
+			sys.sessionWarning = err.Error()
+		}
+		l.Push(lua.LBool(err == nil))
+		return 1
+	})
+	luaRegister(l, "enterSpectate", func(*lua.LState) int {
+		/*Connect to a host as a spectator. Use `connected` to wait until the host accepts.
+		@function enterSpectate
+		@tparam string host Host address (IP or hostname).
+		@treturn boolean success `false` if the connection could not be started.*/
+		sys.sessionWarning = ""
+		sys.chars = [len(sys.chars)][]*Char{}
+		watch, err := newSpectator(strArg(l, 1), sys.cfg.Netplay.ListenPort)
+		if err != nil {
+			sys.sessionWarning = err.Error()
+		} else {
+			sys.replayFile = &ReplayFile{index: -1, watch: watch}
+		}
+		l.Push(lua.LBool(err == nil))
+		return 1
 	})
 	luaRegister(l, "enterReplay", func(*lua.LState) int {
 		/*Enter replay playback mode from a replay file.
@@ -2514,14 +2528,8 @@ func systemScriptInit(l *lua.LState) {
 		if err := sys.endSyncSessionOverride(); err != nil {
 			l.RaiseError(err.Error())
 		}
-		if sys.cfg.Netplay.RollbackNetcode {
-			if sys.rollback.session != nil {
-				sys.rollback.session.Close()
-				sys.rollback.session = nil
-			}
-		}
 		if sys.netConnection != nil {
-			sys.netConnection.end()
+			sys.netConnection.Close()
 			sys.netConnection = nil
 		}
 		return 0
@@ -3117,7 +3125,7 @@ func systemScriptInit(l *lua.LState) {
 			}
 
 			// Defer synchronizing with external inputs on return
-			defer sys.synchronize()
+			defer sys.synchronize(false)
 
 			// Loop calling gameplay until match ends
 			// Will repeat on turns mode character change and hard reset
@@ -3227,6 +3235,54 @@ func systemScriptInit(l *lua.LState) {
 		@function gameRunning
 		@treturn boolean running `true` if gameplay is currently active.*/
 		l.Push(lua.LBool(sys.gameRunning))
+		return 1
+	})
+	luaRegister(l, "getConnectionError", func(*lua.LState) int {
+		/*Get the reason why the host refused the connection.
+		@function getConnectionError
+		@treturn string error Empty when there is no error.
+		@treturn boolean full `true` if the host has no free slot.*/
+		err := sys.netConnection.Err()
+		if sys.replayFile != nil && sys.replayFile.watch != nil {
+			err = sys.replayFile.watch.link.Err()
+		}
+		text := sys.sessionWarning
+		if err != nil {
+			text = err.Error()
+		}
+		l.Push(lua.LString(text))
+		l.Push(lua.LBool(err == netlink.ErrFull))
+		return 2
+	})
+	luaRegister(l, "getNetStats", func(*lua.LState) int {
+		/*Get network and rollback statistics of the running match.
+		@function getNetStats
+		@treturn table|nil stats `ping`, `avgPing`, `jitter`, `kbSent`, `kbReceived`,
+		  `framesAhead`, `rollbacks`, `lastRollback`, `maxRollback`, `avgRollback`,
+		  `stalls` and `spectators`, or `nil` outside of a netplay match.*/
+		stats, ok := sys.rollback.stats()
+		if !ok {
+			l.Push(lua.LNil)
+			return 1
+		}
+		t := l.NewTable()
+		for key, value := range map[string]float32{
+			"ping":         stats.network.Ping,
+			"avgPing":      stats.network.AvgPing,
+			"jitter":       stats.network.Jitter,
+			"kbSent":       stats.network.KBSent,
+			"kbReceived":   stats.network.KBReceived,
+			"framesAhead":  stats.framesAhead,
+			"rollbacks":    float32(stats.rollback.Count),
+			"lastRollback": float32(stats.rollback.LastFrames),
+			"maxRollback":  float32(stats.rollback.MaxFrames),
+			"avgRollback":  stats.rollback.AvgFrames,
+			"stalls":       float32(stats.rollback.Stalls),
+			"spectators":   float32(stats.spectators),
+		} {
+			t.RawSetString(key, lua.LNumber(value))
+		}
+		l.Push(t)
 		return 1
 	})
 	luaRegister(l, "getAnimElemCount", func(*lua.LState) int {
@@ -5710,29 +5766,73 @@ func systemScriptInit(l *lua.LState) {
 		sys.debugWC.unsetSCF(SCF_dizzy)
 		return 0
 	})
+	luaRegister(l, "replayPause", func(*lua.LState) int {
+		/*Pause or resume the match of a replay.
+		@function replayPause
+		@tparam boolean paused
+		@treturn boolean success `false` when no replay match is running.*/
+		r := sys.rollback.playback()
+		if r != nil {
+			r.setPaused(boolArg(l, 1))
+		}
+		l.Push(lua.LBool(r != nil))
+		return 1
+	})
+	luaRegister(l, "replayPosition", func(*lua.LState) int {
+		/*Get the playback position of a replay match.
+		@function replayPosition
+		@treturn int|nil frame Current frame, or `nil` when no replay match is running.
+		@treturn int last Last frame.
+		@treturn float32 speed Playback speed, 0 when paused.*/
+		r := sys.rollback.playback()
+		if r == nil {
+			l.Push(lua.LNil)
+			return 1
+		}
+		frame, _, last, _ := r.game.PlaybackPosition()
+		l.Push(lua.LNumber(frame))
+		l.Push(lua.LNumber(last))
+		l.Push(lua.LNumber(r.playbackSpeed()))
+		return 3
+	})
+	luaRegister(l, "replaySeek", func(*lua.LState) int {
+		/*Jump to a frame of a replay match.
+		@function replaySeek
+		@tparam int frame
+		@treturn boolean success `false` when no replay match is running.*/
+		r := sys.rollback.playback()
+		if r != nil {
+			r.game.Seek(int(numArg(l, 1)))
+		}
+		l.Push(lua.LBool(r != nil))
+		return 1
+	})
+	luaRegister(l, "replaySpeed", func(*lua.LState) int {
+		/*Set the playback speed of a replay match. Negative values play backwards.
+		@function replaySpeed
+		@tparam float32 speed
+		@treturn boolean success `false` when no replay match is running.*/
+		r := sys.rollback.playback()
+		if r != nil {
+			r.setSpeed(float32(numArg(l, 1)))
+		}
+		l.Push(lua.LBool(r != nil))
+		return 1
+	})
 	luaRegister(l, "replayRecord", func(*lua.LState) int {
 		/*Start recording rollback/netplay input to a file.
 		@function replayRecord
 		@tparam string path Output file path.*/
 		if sys.netConnection != nil {
-			sys.netConnection.recording, _ = os.Create(strArg(l, 1))
-			sys.netConnection.headerWritten = false
+			sys.netConnection.startRecording(strArg(l, 1))
 		}
 		return 0
 	})
 	luaRegister(l, "replayStop", func(*lua.LState) int {
 		/*Stop input replay recording.
 		@function replayStop*/
-		if sys.cfg.Netplay.RollbackNetcode {
-			if sys.rollback.session != nil && sys.rollback.session.recording != nil {
-				sys.rollback.session.recording.Close()
-				sys.rollback.session.recording = nil
-			}
-		}
-		if sys.netConnection != nil && sys.netConnection.recording != nil {
-			sys.netConnection.recording.Close()
-			sys.netConnection.recording = nil
-			sys.netConnection.headerWritten = false
+		if sys.netConnection != nil {
+			sys.netConnection.stopRecording()
 		}
 		return 0
 	})
@@ -6767,7 +6867,7 @@ func systemScriptInit(l *lua.LState) {
 		@function synchronize
 		@treturn boolean success `true` if synchronization succeeded, `false` if a
 		  non-fatal session warning occurred.*/
-		if err := sys.synchronize(); err != nil {
+		if err := sys.synchronize(false); err != nil {
 			if sys.sessionWarning != "" || sys.esc {
 				l.Push(lua.LBool(false))
 				return 1

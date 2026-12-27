@@ -6,434 +6,558 @@ import (
 	"hash/crc32"
 	"log"
 	"math"
-	"net"
+	"math/rand"
 	"os"
 	"strings"
 	"time"
 
-	ggpo "github.com/ikemen-engine/ggpo"
+	"github.com/ikemen-engine/Ikemen-GO/gekko"
+	"github.com/ikemen-engine/Ikemen-GO/netlink"
 )
 
-type RollbackSystem struct {
-	session          *RollbackSession
-	netConnection    *NetConnection
-	ggpoInputs       []InputBits
-	ggpoAnalogInputs [][6]int8
-}
+const (
+	maxPredictionWindow = 16
+	maxRunahead         = 8
+	maxFrameDelay       = 30
+	maxSpectators       = 16
+	maxSpectatorDelay   = 600
+	rewindInterval      = 120
+	replaySeekFrames    = 300
+	noFrame             = math.MaxInt32
+	pacingThreshold     = 0.5
+	pacingSlowdown      = 1.016
+	rollbackLogEntries  = 90
+	catchUpBudget       = 12 * time.Millisecond
+	fuzzHoldFrames      = 12
+	statsVisible        = 2 * time.Second
+	statsInterval       = 250 * time.Millisecond
+)
+
+var replaySpeeds = []float32{-4, -2, -1, -0.5, -0.25, 0.25, 0.5, 1, 2, 4, 8}
 
 type RollbackProperties struct {
-	Port                  int  `ini:"Port"`
-	FrameDelay            int  `ini:"FrameDelay" sync:"host"`
-	DisconnectNotifyStart int  `ini:"DisconnectNotifyStart" sync:"host"`
-	DisconnectTimeout     int  `ini:"DisconnectTimeout" sync:"host"`
-	StateLogsEnabled      bool `ini:"StateLogsEnabled" sync:"host"`
-	GgpoLogsEnabled       bool `ini:"GgpoLogsEnabled" sync:"host"`
-	SaveStageData         bool `ini:"SaveStageData" sync:"host"`
-	DesyncTest            bool `ini:"DesyncTest" sync:"host"`
-	DesyncTestFrames      int  `ini:"DesyncTestFrames" sync:"host"`
-	DesyncTestAI          bool `ini:"DesyncTestAI" sync:"host"`
+	FrameDelay        int  `ini:"FrameDelay"`
+	PredictionWindow  int  `ini:"PredictionWindow" sync:"host"`
+	Runahead          int  `ini:"Runahead"`
+	LimitedSaving     bool `ini:"LimitedSaving"`
+	DesyncDetection   bool `ini:"DesyncDetection" sync:"host"`
+	DisconnectTimeout int  `ini:"DisconnectTimeout" sync:"host"`
+	StateLogsEnabled  bool `ini:"StateLogsEnabled"`
+	GekkoLogsEnabled  bool `ini:"GekkoLogsEnabled"`
+	SaveStageData     bool `ini:"SaveStageData" sync:"host"`
+	DesyncTest        bool `ini:"DesyncTest" sync:"host"`
+	DesyncTestFrames  int  `ini:"DesyncTestFrames"`
+	DesyncTestAI      bool `ini:"DesyncTestAI"`
 }
 
-// TODO: Merge with system.go
+type RollbackSystem struct {
+	session       *RollbackSession
+	netConnection *NetConnection
+	inputs        netFrame
+}
+
+type savedState struct {
+	frame int
+	state *GameState
+}
+
+type RollbackSession struct {
+	config       RollbackProperties
+	game         *gekko.Session
+	nc           *NetConnection
+	replay       *ReplayFile
+	readers      [netPlayers]*InputReader
+	fuzz         *rand.Rand
+	fuzzInputs   netFrame
+	states       map[int]*savedState
+	slots        int
+	saves        bool
+	loadID       int
+	endFrame     int
+	lastFrame    int
+	inRollback   bool
+	rewinding    bool
+	framesAhead  float32
+	speed        float32
+	paused       bool
+	replayDesync bool
+	statsUntil   time.Time
+	cached       matchStats
+	cachedAt     time.Time
+	log          RollbackLogger
+}
+
 func (rs *RollbackSystem) hijackRunMatch() bool {
-	// Shared part up until this point already handled by sys.runMatch()
-
-	// Reset variables
-	rs.ggpoInputs = make([]InputBits, 2)
-	rs.ggpoAnalogInputs = make([][6]int8, 2)
-
-	// Initialize rollback network session and synchronize state
-	if err := rs.preMatchSetup(); err != nil {
-		rs.session.Close()
-		sys.netConnection.fail(err)
+	if err := rs.start(); err != nil {
+		if rs.netConnection != nil {
+			rs.netConnection.fail(err)
+		} else {
+			LogMessage("Cannot start the match session: %v", err)
+			sys.esc = true
+		}
+		rs.finish()
 		return false
 	}
-	syncDeadline := time.Now().Add(time.Duration(sys.cfg.Netplay.SyncTimeout) * time.Millisecond)
-
-	var running bool
-
-	// Loop until end of match
-	// Not "sys.keepMatchRunning()" because rollback loop ends earlier than local loop
-	for !sys.endMatch {
-		rs.session.now = time.Now().UnixMilli()
-		err := rs.session.backend.Idle(
-			int(math.Max(0, float64(rs.session.next-rs.session.now-1))))
-		if err != nil {
-			panic(err)
-		}
-		// GGPO's disconnect timeout only runs after initial synchronization.
-		if rs.netConnection != nil && !rs.session.synchronized && time.Now().After(syncDeadline) {
-			rs.netConnection.fail(fmt.Errorf("Timed out establishing rollback connection to %s (local UDP port %d).\nCheck UDP forwarding and firewall settings on both peers.",
-				net.JoinHostPort(rs.session.remoteIp, fmt.Sprint(rs.netConnection.rollbackRemotePort)), rs.session.config.Port))
-			break
-		}
-
-		// Desync/disconnect callbacks may request a session abort outside the normal input path.
-		if sys.esc {
-			break
-		}
-
-		// Sync speculative inputs and run a speculative frame
-		running = rs.runFrame()
-
-		if sys.fightLoopEnd && !sys.postMatchFlg {
-			break
-		}
-
-		rs.session.next = rs.session.now + 1000/60
-
-		if sys.esc || !running {
-			break
-		}
-
-		// These are outside runFrame(), so they won't be needlessly executed during a rollback
+	for rs.session.advance() {
 		sys.tickSound()
 		sys.cueDraw()
 		sys.renderFrame()
-
-		//rs.session.loopTimer.usToWaitThisLoop()
-		running = sys.update()
-
-		if sys.esc || !running {
+		if !sys.update() {
+			break
+		}
+		if sys.esc {
+			rs.session.abort()
 			break
 		}
 	}
-
-	rs.postMatchSetup()
-
+	rs.finish()
 	return false
 }
 
-func (rs *RollbackSystem) preMatchSetup() error {
-	if rs.session != nil && sys.netConnection != nil {
-		if !sys.netConnection.IsConnected() || sys.netConnection.isClosing() || sys.esc || sys.gameEnd {
-			return Error("Rollback connection was closed before startup")
+func (rs *RollbackSystem) start() (err error) {
+	r := &RollbackSession{
+		config:    sys.cfg.Netplay.Rollback,
+		states:    make(map[int]*savedState),
+		endFrame:  noFrame,
+		lastFrame: -1,
+		speed:     1,
+		log:       NewRollbackLogger(time.Now().Format("2006-01-02_15-04-05")),
+	}
+	window := Clamp(r.config.PredictionWindow, 0, maxPredictionWindow)
+	runahead := Clamp(r.config.Runahead, 0, maxRunahead)
+	rs.session = r
+	rs.inputs = netFrame{}
+	logFile := ""
+	if r.config.GekkoLogsEnabled {
+		logFile = "save/logs/GekkoNet.log"
+	}
+	gekko.SetLogFile(logFile)
+	sys.matchTime = 0
+
+	switch {
+	case sys.replayFile != nil:
+		r.replay = sys.replayFile
+		if r.replay.closed || sys.esc {
+			return Error("the replay ended")
 		}
-		// Use the actual TCP peer address (also resolves client-side hostnames).
-		remoteIP := sys.netConnection.conn.RemoteAddr().(*net.TCPAddr).IP
-		localIP := sys.netConnection.conn.LocalAddr().(*net.TCPAddr).IP
-		if remoteIP.To4() == nil {
-			return Error("Rollback currently requires an IPv4 peer address")
+		if r.replay.watch != nil {
+			return nil
 		}
-
-		localPort := rs.session.config.Port
-		remotePort := sys.netConnection.rollbackRemotePort
-
-		if localPort < 1 || localPort > 65535 || remotePort < 1 || remotePort > 65535 {
-			return Error("Rollback UDP ports were not negotiated")
+		if r.game, err = gekko.NewReplaySession(r.replay.current.recording); err != nil {
+			return err
 		}
-
-		// A local/proxy peer needs different UDP ports or packets loop back into our own rollback socket.
-		if (remoteIP.IsLoopback() || remoteIP.Equal(localIP)) && localPort == remotePort {
-			return fmt.Errorf("Cannot use UDP port %d for both rollback players on the same machine.\nConfigure a different Rollback.Port for each instance.", localPort)
-		}
-
-		rs.session.remoteIp = remoteIP.String()
-		log.Printf("Rollback startup: TCP local=%s peer=%s; UDP local=0.0.0.0:%d peer=%s",
-			sys.netConnection.conn.LocalAddr(), sys.netConnection.conn.RemoteAddr(), localPort,
-			net.JoinHostPort(rs.session.remoteIp, fmt.Sprint(remotePort)))
-		var err error
-		if rs.session.host != "" {
-			// Initialize client as P2
-			err = rs.session.InitP2(2, localPort, remotePort, rs.session.remoteIp)
-			rs.session.playerNo = 2
-		} else {
-			// Initialize host as P1
-			err = rs.session.InitP1(2, localPort, remotePort, rs.session.remoteIp)
-			rs.session.playerNo = 1
-		}
-		if err != nil {
-			return fmt.Errorf("Cannot start rollback on UDP port %d: %w", localPort, err)
-		}
-
-		// Synchronize matchTime at match start
-		sys.matchTime = rs.session.netTime //s.time = rs.session.netTime // Old typo?
-		sys.preMatchTime = sys.netConnection.preMatchTime
-
-		// Borrow netConnection replay recording
-		rs.session.recording = sys.netConnection.recording
-
-		// Transfer the active netConnection to the rollback system
+		r.saves = true
+		r.game.EnableRewind(0, rewindInterval)
+	case sys.netConnection != nil:
 		rs.netConnection = sys.netConnection
 		sys.netConnection = nil
-
-	} else if sys.netConnection == nil && rs.session == nil {
-		// If offline, initialize a local rollback sync test session
-		session := NewRollbackSession(sys.cfg.Netplay.Rollback)
-		rs.session = &session
-		rs.session.InitSyncTest(2)
+		r.nc = rs.netConnection
+		sys.preMatchTime = r.nc.preMatchTime
+		if r.nc.closed || sys.esc || sys.gameEnd {
+			return Error("Netplay session cancelled")
+		}
+		r.slots = window + maxRunahead + 4
+		r.saves = window > 0 || runahead > 0
+		cfg := gameSessionConfig(window, r.config.LimitedSaving, r.config.DesyncDetection)
+		if err = r.nc.openSession(cfg, Max(0, r.config.FrameDelay)); err != nil {
+			return err
+		}
+		r.game = r.nc.session.Session
+		r.game.SetRunahead(runahead)
+	default:
+		distance := Clamp(r.config.DesyncTestFrames, 1, maxPredictionWindow)
+		r.slots = distance + 4
+		r.saves = true
+		cfg := gameSessionConfig(distance, false, true)
+		cfg.CheckDistance = distance
+		if r.game, err = gekko.NewStressSession(cfg); err != nil {
+			return err
+		}
+		for player := range r.readers {
+			r.readers[player] = NewInputReader()
+			r.game.AddLocalPlayer()
+		}
+		r.fuzz = rand.New(rand.NewSource(int64(sys.randseed)))
 	}
-
-	// Reset rollback session timer
-	rs.session.netTime = 0
 	return nil
 }
 
-func (rs *RollbackSystem) postMatchSetup() {
-	rs.session.SaveReplay()
-
-	// sys.esc = true
-
+func (rs *RollbackSystem) finish() {
+	r := rs.session
+	if r.nc != nil {
+		r.nc.confirmed = r.lastFrame - Clamp(r.config.PredictionWindow, 0, maxPredictionWindow) - 1
+		if !r.nc.closed {
+			r.nc.closeSession()
+		}
+	} else if r.game != nil {
+		r.game.Close()
+	}
+	for id := range r.states {
+		r.freeState(id)
+	}
+	for id := range sys.arenaLoadMap {
+		delete(sys.arenaLoadMap, id)
+	}
+	for id := range sys.loadPool.poolObjs {
+		delete(sys.loadPool.poolObjs, id)
+	}
+	sys.dropStaleSounds()
 	sys.netConnection = rs.netConnection
 	rs.netConnection = nil
-	rs.session.backend.Close()
+	rs.session = nil
+}
 
-	// Prep for the next match.
-	if sys.netConnection != nil {
-		newSession := NewRollbackSession(sys.cfg.Netplay.Rollback)
-		host := rs.session.host
-		remoteIp := rs.session.remoteIp
+func (rs *RollbackSystem) frameDuration() time.Duration {
+	duration := time.Second / 60
+	if r := rs.session; r != nil && r.nc != nil && r.framesAhead > pacingThreshold {
+		duration = time.Duration(float64(duration) * pacingSlowdown)
+	}
+	return duration
+}
 
-		rs.session = &newSession
-		rs.session.host = host
-		rs.session.remoteIp = remoteIp
-	} else {
-		rs.session = nil
+func (r *RollbackSession) abort() {
+	if r.nc != nil {
+		r.nc.confirmed = r.lastFrame - Clamp(r.config.PredictionWindow, 0, maxPredictionWindow) - 1
+		r.nc.Close()
+	} else if r.replay != nil {
+		r.replay.finish()
 	}
 }
 
-// Called once per frame by the main game loop
-// Responsible for collecting local inputs and driving the GGPO backend forward
-func (rs *RollbackSystem) runFrame() bool {
-	var buffer []byte
-	var ggpoerr error
+func (r *RollbackSession) advance() bool {
+	defer sys.dropStaleSounds()
+	switch {
+	case r.nc != nil:
+		return r.advanceNetplay()
+	case r.replay != nil && r.replay.watch != nil:
+		return r.advanceWatch()
+	case r.replay != nil:
+		return r.advanceReplay()
+	}
+	return r.advanceStress()
+}
 
-	if sys.esc {
+func (r *RollbackSession) ended() bool {
+	if r.endFrame == noFrame {
 		return false
 	}
-
-	if rs.session.syncTest && rs.session.netTime == 0 {
-		if rs.session.config.DesyncTestAI {
-			buffer = getAIInputs(0)
-			ggpoerr = rs.session.backend.AddLocalInput(ggpo.PlayerHandle(0), buffer, len(buffer))
-			buffer = getAIInputs(1)
-			ggpoerr = rs.session.backend.AddLocalInput(ggpo.PlayerHandle(1), buffer, len(buffer))
-		} else {
-			buffer = rs.getInputs(0)
-			ggpoerr = rs.session.backend.AddLocalInput(ggpo.PlayerHandle(0), buffer, len(buffer))
-			buffer = rs.getInputs(1)
-			ggpoerr = rs.session.backend.AddLocalInput(ggpo.PlayerHandle(1), buffer, len(buffer))
-		}
-	} else {
-		buffer = rs.getInputs(0)
-		ggpoerr = rs.session.backend.AddLocalInput(rs.session.currentPlayerHandle, buffer, len(buffer))
+	if sys.endMatch {
+		sys.esc = true
 	}
+	return true
+}
 
-	if ggpoerr == nil {
-		// Get speculative inputs for the local player for this frame
-		var values [][]byte
-		disconnectFlags := 0
-		values, ggpoerr = rs.session.backend.SyncInput(&disconnectFlags)
-
-		if ggpoerr == nil {
-			rs.ggpoInputs, rs.ggpoAnalogInputs = decodeInputs(values)
-
-			// Record inputs against the rollback timeline. netTime is part of the saved state,
-			// so any confirmed re-simulation overwrites earlier speculative data for the same frame.
-			if rs.session.recording != nil {
-				rs.session.RecordReplayFrame(rs.session.netTime, rs.ggpoInputs, rs.ggpoAnalogInputs)
-				rs.session.netTime++
+func (r *RollbackSession) advanceNetplay() bool {
+	input := readLocalInput(r.nc.reader, 0)
+	r.game.AddLocalInput(r.nc.localPlayer(), input.encode())
+	if !r.nc.started && time.Since(r.nc.opened) >= time.Duration(sys.cfg.Netplay.SyncTimeout)*time.Millisecond {
+		r.nc.fail(Error("Timed out waiting for the other player"))
+		return false
+	}
+	for _, event := range r.nc.session.update(r) {
+		switch event.Type {
+		case gekko.SessionStarted:
+			r.nc.started = true
+		case gekko.PlayerDisconnected:
+			if event.Handle < netPlayers {
+				return r.stopNetplay(r.nc.disconnectError(event.Handle))
 			}
+		case gekko.DesyncDetected:
+			log.Printf("Rollback desync detected: frame=%d local=%08x remote=%08x", event.Frame, event.LocalChecksum, event.RemoteChecksum)
+			return r.stopNetplay(Error(sys.motif.WarningInfo.Text.Text["desync"]))
+		}
+	}
+	if !r.nc.link.Connected() {
+		return r.stopNetplay(r.nc.disconnectError(1 - r.nc.localPlayer()))
+	}
+	r.framesAhead = r.game.FramesAhead()
+	window := Clamp(r.config.PredictionWindow, 0, maxPredictionWindow)
+	r.nc.confirmed = r.lastFrame - window - 1
+	r.nc.service()
+	if r.nc.confirmed >= r.endFrame {
+		return !r.ended()
+	}
+	return true
+}
 
-			// Commit this frame to GGPO even if this frame exits gameplay.
-			keepRunning := rs.simulateFrame()
+func (r *RollbackSession) stopNetplay(err error) bool {
+	if r.config.StateLogsEnabled {
+		r.log.saveStateLogs()
+	}
+	r.nc.confirmed = r.lastFrame - Clamp(r.config.PredictionWindow, 0, maxPredictionWindow) - 1
+	r.nc.fail(err)
+	return false
+}
 
-			defer func() {
-				if re := recover(); re != nil {
-					if rs.session.config.DesyncTest {
-						rs.session.log.updateStateLogs()
-						rs.session.log.saveStateLogs()
-						panic("RaiseDesyncError")
-					}
-				}
-			}()
+func (r *RollbackSession) advanceWatch() bool {
+	started := time.Now()
+	for {
+		frame, ok := r.replay.next()
+		if !ok {
+			break
+		}
+		r.simulate(r.lastFrame+1, frame)
+		if r.ended() {
+			return false
+		}
+		if !r.replay.catchingUp() || time.Since(started) >= catchUpBudget {
+			return true
+		}
+	}
+	if r.replay.watch.left() {
+		r.replay.watch.warn()
+		r.replay.finish()
+		return false
+	}
+	if r.replay.ended() {
+		sys.esc = true
+		return false
+	}
+	return true
+}
 
-			err := rs.session.backend.AdvanceFrame(rs.session.LiveChecksum())
-			if err != nil {
-				panic(err)
-			}
-			if sys.esc || !keepRunning {
+func (r *RollbackSession) advanceReplay() bool {
+	r.game.Update(r)
+	for _, event := range r.game.Events() {
+		switch event.Type {
+		case gekko.ReplayDesync:
+			r.replayDesync = true
+			log.Printf("Replay desync: frame=%d checksum=%08x recorded=%08x", event.Frame, event.LocalChecksum, event.RemoteChecksum)
+		case gekko.ReplayFinished:
+			if r.endFrame == noFrame {
+				r.replay.finish()
 				return false
 			}
 		}
 	}
-
-	return true
+	return !r.ended()
 }
 
-// Contains the logic for a single frame of the game
-// Called by both runFrame for speculative execution, and AdvanceFrame for confirmed execution
-func (rs *RollbackSystem) simulateFrame() bool {
-	sys.frameStepFlag = false
-
-	// If next round
-	if !sys.runNextRound() {
-		return false
+func (r *RollbackSession) advanceStress() bool {
+	for player := range r.readers {
+		input := readLocalInput(r.readers[player], player)
+		if r.config.DesyncTestAI {
+			if r.fuzz.Intn(fuzzHoldFrames) == 0 {
+				r.fuzzInputs[player].bits = InputBits(r.fuzz.Intn(1<<14) & r.fuzz.Intn(1<<14))
+			}
+			input = r.fuzzInputs[player]
+		}
+		r.game.AddLocalInput(player, input.encode())
 	}
-
-	// Update game state
-	sys.action()
-
-	// Update motif state
-	sys.uiAction()
-
-	// if rs.handleFlags() {
-	//	return true
-	// }
-
-	if !rs.updateEvents() {
-		return false
-	}
-
-	// Break if finished
-	if sys.fightLoopEnd && !sys.postMatchFlg {
-		return false
-	}
-
-	// Update system; break if update returns false (game ended)
-	//if !sys.update() {
-	//	return false
-	//}
-
-	// If end match selected from menu/end of attract mode match/etc
-	if sys.endMatch {
-		sys.esc = true
-		return false
-	} else if sys.esc {
-		sys.endMatch = sys.netConnection != nil
-		return false
-	}
-	return true
-}
-
-func (rs *RollbackSystem) updateEvents() bool {
-	if !sys.addFrameTime(sys.turbo) {
-		if !sys.eventUpdate() {
+	r.game.Update(r)
+	for _, event := range r.game.Events() {
+		if event.Type == gekko.DesyncDetected {
+			LogMessage("Stress test desync: frame=%d checksum=%08x resimulated=%08x", event.Frame, event.LocalChecksum, event.RemoteChecksum)
+			if r.config.StateLogsEnabled {
+				r.log.saveStateLogs()
+			}
+			sys.sessionWarning = sys.motif.WarningInfo.Text.Text["desync"]
+			sys.esc = true
 			return false
 		}
+	}
+	return !(r.lastFrame > r.endFrame+r.slots && r.ended())
+}
+
+func (r *RollbackSession) Advance(frame int, inputs []byte, rollingBack, runningAhead bool) {
+	decoded := decodeNetFrame(inputs)
+	if r.nc != nil && !runningAhead {
+		r.nc.segment().record(frame, decoded)
+	}
+	r.inRollback = rollingBack
+	r.rewinding = rollingBack
+	if runningAhead {
+		last := r.lastFrame
+		r.simulate(frame, decoded)
+		r.lastFrame = last
+	} else {
+		r.simulate(frame, decoded)
+	}
+	r.inRollback = false
+}
+
+func (r *RollbackSession) simulate(frame int, inputs netFrame) {
+	r.lastFrame = frame
+	if frame > r.endFrame {
+		return
+	}
+	sys.rollback.inputs = inputs
+	if !sys.rollback.simulateFrame() {
+		r.endFrame = frame
+	}
+}
+
+func (r *RollbackSession) stateID(frame int) int {
+	if r.replay != nil {
+		return frame + 1
+	}
+	return (frame + 1) % r.slots
+}
+
+func (r *RollbackSession) Save(frame int) uint32 {
+	if !r.saves {
+		return liveChecksum()
+	}
+	if r.replay != nil && (frame+1)%rewindInterval != 0 {
+		if !r.rewinding {
+			return liveChecksum()
+		}
+		r.dropRewindStates((frame + 1) / rewindInterval)
+	}
+	id := r.stateID(frame)
+	r.freeState(id)
+	saved := &savedState{frame, sys.statePool.gameStatePool.Get().(*GameState)}
+	r.states[id] = saved
+	sys.savePool.curStateID = id
+	saved.state.SaveState(id)
+	if r.config.StateLogsEnabled {
+		r.log.logState("Saving", id, saved.state)
+		r.log.updateStateLogs()
+	}
+	if r.config.DesyncTest && r.replay == nil {
+		return uint32(saved.state.Checksum())
+	}
+	return liveChecksum()
+}
+
+func (r *RollbackSession) dropRewindStates(block int) {
+	for id := range r.states {
+		if id%rewindInterval != 0 && id/rewindInterval != block {
+			r.freeState(id)
+		}
+	}
+}
+
+func (r *RollbackSession) Load(frame int) {
+	saved := r.states[r.stateID(frame)]
+	if saved == nil || saved.frame != frame {
+		panic(fmt.Sprintf("no saved state for frame %d", frame))
+	}
+	r.loadID ^= 1
+	if a := sys.arenaLoadMap[r.loadID]; a != nil {
+		a.Free()
+		delete(sys.arenaLoadMap, r.loadID)
+	}
+	sys.loadPool.Free(r.loadID)
+	sys.loadPool.curStateID = r.loadID
+	saved.state.LoadState(r.loadID)
+	r.lastFrame = frame
+	if frame < r.endFrame {
+		r.endFrame = noFrame
+	}
+	if r.config.StateLogsEnabled {
+		r.log.logState("Loading", frame, saved.state)
+	}
+}
+
+func (r *RollbackSession) LoadRemote(int) {}
+
+func (r *RollbackSession) freeState(id int) {
+	saved := r.states[id]
+	if saved == nil {
+		return
+	}
+	if a := sys.arenaSaveMap[id]; a != nil {
+		a.Free()
+		delete(sys.arenaSaveMap, id)
+	}
+	sys.savePool.Free(id)
+	sys.statePool.gameStatePool.Put(saved.state)
+	delete(r.states, id)
+}
+
+func (rs *RollbackSystem) simulateFrame() bool {
+	for {
+		sys.frameStepFlag = false
+		if !sys.runNextRound() {
+			return false
+		}
+		sys.action()
+		sys.uiAction()
+		if sys.addFrameTime(sys.turbo) {
+			break
+		}
+	}
+	return !(sys.fightLoopEnd && !sys.postMatchFlg) && !sys.endMatch
+}
+
+func (rs *RollbackSystem) playback() *RollbackSession {
+	if r := rs.session; r != nil && r.replay != nil && r.replay.watch == nil && r.game != nil {
+		return r
+	}
+	return nil
+}
+
+func (r *RollbackSession) playbackSpeed() float32 {
+	if r.paused {
+		return 0
+	}
+	return r.speed
+}
+
+func (r *RollbackSession) setSpeed(speed float32) {
+	r.speed = speed
+	r.paused = speed == 0
+	r.game.SetPlaybackSpeed(speed)
+}
+
+func (r *RollbackSession) setPaused(paused bool) {
+	r.paused = paused
+	if r.speed == 0 {
+		r.speed = 1
+	}
+	r.game.SetPlaybackSpeed(r.playbackSpeed())
+}
+
+func (r *RollbackSession) changeSpeed(step int) {
+	index := 0
+	for i, speed := range replaySpeeds {
+		if speed <= r.speed {
+			index = i
+		}
+	}
+	r.setSpeed(replaySpeeds[Clamp(index+step, 0, len(replaySpeeds)-1)])
+}
+
+func (r *RollbackSession) skip(frames int) {
+	if frame, first, last, ok := r.game.PlaybackPosition(); ok {
+		r.game.Seek(Clamp(frame+frames, first, last))
+	}
+}
+
+func (rs *RollbackSystem) playbackKey(key Key) bool {
+	r := rs.playback()
+	if r == nil {
 		return false
 	}
+	switch key {
+	case StringToKeyLUT["SPACE"]:
+		r.setPaused(!r.paused)
+	case StringToKeyLUT["LEFT"]:
+		r.skip(-replaySeekFrames)
+	case StringToKeyLUT["RIGHT"]:
+		r.skip(replaySeekFrames)
+	case StringToKeyLUT["UP"]:
+		r.changeSpeed(1)
+	case StringToKeyLUT["DOWN"]:
+		r.changeSpeed(-1)
+	case StringToKeyLUT["COMMA"]:
+		r.setPaused(true)
+		r.skip(-1)
+	case StringToKeyLUT["PERIOD"]:
+		r.setPaused(true)
+		r.skip(1)
+	default:
+		return false
+	}
+	r.statsUntil = time.Now().Add(statsVisible)
 	return true
 }
 
-func getAIInputs(player int) []byte {
-	var ib InputBits
-	ib.SetInputAI(player)
-	return append(encodeInputs(ib), make([]byte, 6)...)
-}
-
-func (ib *InputBits) SetInputAI(in int) {
-	*ib = InputBits(Btoi(sys.aiInput[in].U()) |
-		Btoi(sys.aiInput[in].D())<<1 |
-		Btoi(sys.aiInput[in].L())<<2 |
-		Btoi(sys.aiInput[in].R())<<3 |
-		Btoi(sys.aiInput[in].a())<<4 |
-		Btoi(sys.aiInput[in].b())<<5 |
-		Btoi(sys.aiInput[in].c())<<6 |
-		Btoi(sys.aiInput[in].x())<<7 |
-		Btoi(sys.aiInput[in].y())<<8 |
-		Btoi(sys.aiInput[in].z())<<9 |
-		Btoi(sys.aiInput[in].s())<<10 |
-		Btoi(sys.aiInput[in].d())<<11 |
-		Btoi(sys.aiInput[in].w())<<12 |
-		Btoi(sys.aiInput[in].m())<<13)
-}
-
-func readI16(b []byte) int16 {
-	if len(b) < 2 {
-		return 0
-	}
-	return int16(b[0]) | int16(b[1])<<8
-}
-
-func readI32(b []byte) int32 {
-	if len(b) < 4 {
-		return 0
-	}
-	return int32(b[0]) | int32(b[1])<<8 | int32(b[2])<<16 | int32(b[3])<<24
-}
-
-func decodeInputs(buffer [][]byte) ([]InputBits, [][6]int8) {
-	var inputs = make([]InputBits, len(buffer))
-	var analogInputs = make([][6]int8, len(buffer))
-	for i, b := range buffer {
-		inputs[i] = InputBits(readI16(b))
-		for j := 0; j < len(analogInputs[i]); j++ {
-			if len(b) < 8 {
-				analogInputs[i][j] = 0
-			} else {
-				analogInputs[i][j] = int8(b[2+j])
-			}
-		}
-	}
-	return inputs, analogInputs
-}
-
-func writeI16(i16 int16) []byte {
-	b := []byte{byte(i16), byte((i16 >> 8) & 0xFF)}
-	return b
-}
-
-func writeI32(i32 int32) []byte {
-	b := []byte{byte(i32), byte(i32 >> 8), byte(i32 >> 16), byte(i32 >> 24)}
-	return b
-}
-
-func (rs *RollbackSystem) getInputs(player int) []byte {
-	// Digital inputs
-	var ib InputBits
-	ib.KeysToBits(rs.netConnection.buf[player].InputReader.LocalInput(0))
-	bytes := writeI16(int16(ib))
-
-	// Analog inputs
-	sbyteAxes := rs.netConnection.buf[player].InputReader.LocalAnalogInput(0)
-	for i := 0; i < len(sbyteAxes); i++ {
-		bytes = append(bytes, byte(sbyteAxes[i]))
-	}
-
-	return bytes
-}
-
-func (rs *RollbackSystem) readRollbackInput(controller int) [14]bool {
-	if controller < 0 || controller >= len(sys.inputRemap) {
-		return [14]bool{}
-	}
-
-	remap := sys.inputRemap[controller]
-	if remap < 0 || remap >= len(rs.ggpoInputs) {
-		return [14]bool{}
-	}
-
-	return rs.ggpoInputs[remap].BitsToKeys()
-}
-
-func (rs *RollbackSystem) readRollbackInputAnalog(controller int) [6]int8 {
-	if controller < 0 || controller >= len(sys.inputRemap) {
-		return [6]int8{}
-	}
-
-	remap := sys.inputRemap[controller]
-	if remap < 0 || remap >= len(rs.ggpoInputs) {
-		return [6]int8{}
-	}
-
-	return rs.ggpoAnalogInputs[remap]
-}
-
-func (rs *RollbackSystem) anyButton() bool {
-	for _, b := range rs.ggpoInputs {
-		if b&IB_anybutton != 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// Logs are sized for the worst case scenario, where every frame of the buffer carries a max rollback
 type RollbackLogger struct {
 	filename   string
 	currentLog strings.Builder
-	logs       [(MaxSaveStates + 2) * (MaxSaveStates + 1)]string
+	logs       [rollbackLogEntries]string
 }
 
 func NewRollbackLogger(timestamp string) RollbackLogger {
@@ -459,8 +583,7 @@ func (g *RollbackLogger) logRoundSkipCheck(fadeoutStart int32, anyButton, roundn
 	if sys.rollback.session == nil || !sys.rollback.session.config.StateLogsEnabled {
 		return
 	}
-	var inputs [2]InputBits
-	copy(inputs[:], sys.rollback.ggpoInputs)
+	inputs := [netPlayers]InputBits{sys.rollback.inputs[0].bits, sys.rollback.inputs[1].bits}
 	fadeoutActive := false
 	fadeoutRemain := int32(0)
 	if sys.fightScreen.round != nil && sys.fightScreen.round.fadeOut != nil {
@@ -526,368 +649,11 @@ func (g *RollbackLogger) saveStateLogs() {
 	}
 }
 
-type RollbackSession struct {
-	backend             ggpo.Backend
-	saveStates          map[int]*GameState
-	now                 int64
-	next                int64
-	players             []ggpo.Player
-	handles             []ggpo.PlayerHandle
-	recording           *os.File
-	connected           bool
-	host                string
-	playerNo            int
-	syncProgress        int
-	synchronized        bool
-	syncTest            bool
-	run                 int
-	remoteIp            string
-	currentPlayer       int
-	currentPlayerHandle ggpo.PlayerHandle
-	remotePlayerHandle  ggpo.PlayerHandle
-	loopTimer           LoopTimer
-	inputs              map[int][MaxPlayerNo]InputBits
-	analogInputs        map[int][MaxPlayerNo][6]int8
-	config              RollbackProperties
-	log                 RollbackLogger
-	timestamp           string
-	netTime             int32
-	replayInputs        [][REPLAY_NUM_INPUTS]InputBits
-	replayAnalogInputs  [][REPLAY_NUM_INPUTS][6]int8
-	lastConfirmedInput  [MaxPlayerNo]InputBits
-	inputBits           []InputBits
-	inRollback          bool
-	replaySaved         bool
-}
-
-func (rs *RollbackSession) SetInput(time int32, player int, input InputBits, axes [6]int8) {
-	if _, ok := rs.inputs[int(time)]; !ok {
-		rs.inputs[int(time)] = [MaxPlayerNo]InputBits{}
-		rs.analogInputs[int(time)] = [MaxPlayerNo][6]int8{}
-	}
-	inputArr := rs.inputs[int(time)]
-	analogInputs := rs.analogInputs[int(time)]
-	inputArr[player] = input
-	analogInputs[player] = axes
-	rs.inputs[int(time)] = inputArr
-	rs.analogInputs[int(time)] = analogInputs
-}
-
-func (rs *RollbackSession) ensureReplayFrame(frame int) {
-	if frame < len(rs.replayInputs) {
-		return
-	}
-	if frame > len(rs.replayInputs) {
-		log.Printf("Rollback replay frame gap detected: expected frame %d, got %d; padding missing frames with zeros", len(rs.replayInputs), frame)
-	}
-	missing := frame - len(rs.replayInputs) + 1
-	rs.replayInputs = append(rs.replayInputs, make([][REPLAY_NUM_INPUTS]InputBits, missing)...)
-	rs.replayAnalogInputs = append(rs.replayAnalogInputs, make([][REPLAY_NUM_INPUTS][6]int8, missing)...)
-}
-
-func (rs *RollbackSession) RecordReplayFrame(time int32, inputs []InputBits, axes [][6]int8) {
-	if rs == nil || time < 0 {
-		return
-	}
-	frame := int(time)
-	rs.ensureReplayFrame(frame)
-
-	// Always clear the frame first so any overwritten rollback frame keeps zeroes in slots not present in the current input payload.
-	rs.replayInputs[frame] = [REPLAY_NUM_INPUTS]InputBits{}
-	rs.replayAnalogInputs[frame] = [REPLAY_NUM_INPUTS][6]int8{}
-
-	for i := 0; i < REPLAY_NUM_INPUTS; i++ {
-		if i < len(inputs) {
-			rs.replayInputs[frame][i] = inputs[i]
-		}
-
-		if i < len(axes) {
-			rs.replayAnalogInputs[frame][i] = axes[i]
-		}
-	}
-}
-
-func (rs *RollbackSession) TruncateReplayFrom(time int32) {
-	if rs == nil {
-		return
-	}
-	frame := int(time)
-	if frame < 0 {
-		frame = 0
-	}
-	if frame < len(rs.replayInputs) {
-		rs.replayInputs = rs.replayInputs[:frame]
-	}
-	if frame < len(rs.replayAnalogInputs) {
-		rs.replayAnalogInputs = rs.replayAnalogInputs[:frame]
-	}
-}
-
-func (rs *RollbackSession) SaveReplay() {
-	if rs == nil || rs.recording == nil || rs.replaySaved {
-		return
-	}
-
-	// Never append the same rollback replay twice.
-	rs.replaySaved = true
-
-	frameCount := int(rs.netTime)
-	if frameCount <= 0 {
-		return
-	}
-
-	if len(rs.replayInputs) < frameCount || len(rs.replayAnalogInputs) < frameCount {
-		frameCount = len(rs.replayInputs)
-		if len(rs.replayAnalogInputs) < frameCount {
-			frameCount = len(rs.replayAnalogInputs)
-		}
-		log.Printf("Missing rollback replay frames after frame %d; truncating replay at this point", frameCount)
-	}
-
-	for frame := 0; frame < frameCount; frame++ {
-		inputFrame := rs.replayInputs[frame]
-		axisFrame := rs.replayAnalogInputs[frame]
-		for i := 0; i < REPLAY_NUM_INPUTS; i++ {
-			if err := writeReplayInput(rs.recording, inputFrame[i], axisFrame[i]); err != nil {
-				log.Printf("Error while writing rollback replay frame %d controller %d: %v", frame, i, err)
-				return
-			}
-		}
-	}
-}
-
-type LoopTimer struct {
-	lastAdvantage      float32
-	usPergameLoop      time.Duration
-	usExtraToWait      int
-	framesToSpreadWait int
-	waitCount          time.Duration
-	timeWait           time.Duration
-	waitTotal          time.Duration
-}
-
-func NewLoopTimer(fps uint32, framesToSpread uint32) LoopTimer {
-	return LoopTimer{
-		framesToSpreadWait: int(framesToSpread),
-		usPergameLoop:      time.Second / time.Duration(fps),
-	}
-}
-
-func (lt *LoopTimer) OnGGPOTimeSyncEvent(framesAhead float32) {
-	lt.waitTotal = time.Duration(float32(time.Second/60) * framesAhead)
-	lt.lastAdvantage = float32(time.Second/60) * framesAhead
-
-	if sys.intro > 0 && sys.tickCount == 0 {
-		// Wait longer during the start of each round, allowing both players to load assets
-		if lt.lastAdvantage < 0 {
-			lt.timeWait = time.Duration(lt.lastAdvantage) / time.Duration(lt.framesToSpreadWait)
-			lt.waitCount = time.Duration(lt.framesToSpreadWait)
-		}
-	} else {
-		// Normal waiting time
-		lt.lastAdvantage /= 4
-		lt.timeWait = time.Duration(lt.lastAdvantage) / time.Duration(lt.framesToSpreadWait)
-		lt.waitCount = time.Duration(lt.framesToSpreadWait)
-	}
-}
-
-func (lt *LoopTimer) usToWaitThisLoop() time.Duration {
-	if lt.waitCount > 0 {
-		lt.waitCount--
-		return lt.usPergameLoop + lt.timeWait
-	}
-	return lt.usPergameLoop
-}
-
-func (r *RollbackSession) Close() {
-	if r.backend != nil {
-		r.backend.Close()
-	}
-}
-
-func (r *RollbackSession) IsConnected() bool {
-	return r.connected
-}
-
-func (r *RollbackSession) SaveGameState(stateIdx int) int {
-	sys.savePool.curStateID = stateIdx
-	sys.rollbackStateID = stateIdx
-	oldest := (stateIdx + 1) % (MaxSaveStates + 2)
-	if _, ok := sys.arenaSaveMap[oldest]; ok {
-		sys.arenaSaveMap[oldest].Free()
-		sys.arenaSaveMap[oldest] = nil
-		delete(sys.arenaSaveMap, oldest)
-	}
-	sys.savePool.Free(oldest)
-	if _, ok := sys.arenaSaveMap[stateIdx]; ok {
-		sys.arenaSaveMap[stateIdx].Free()
-		sys.arenaSaveMap[stateIdx] = nil
-		delete(sys.arenaSaveMap, stateIdx)
-	}
-	sys.savePool.Free(stateIdx)
-
-	r.saveStates[stateIdx] = sys.statePool.gameStatePool.Get().(*GameState)
-	r.saveStates[stateIdx].SaveState(stateIdx)
-
-	if r.config.DesyncTest {
-		if r.config.StateLogsEnabled {
-			r.log.logState("Saving", stateIdx, r.saveStates[stateIdx])
-			r.log.updateStateLogs()
-		}
-		return r.saveStates[stateIdx].Checksum()
-	} else {
-		if r.config.StateLogsEnabled {
-			r.log.logState("Saving", stateIdx, r.saveStates[stateIdx])
-			r.log.updateStateLogs()
-		}
-		return ggpo.DefaultChecksum
-	}
-}
-
-var lastLoadedFrame int = -1
-
-func (r *RollbackSession) LoadGameState(stateIdx int) {
-	sys.loadPool.curStateID = stateIdx
-	if _, ok := sys.arenaLoadMap[stateIdx]; ok {
-		sys.arenaLoadMap[stateIdx].Free()
-		sys.arenaLoadMap[stateIdx] = nil
-		delete(sys.arenaLoadMap, stateIdx)
-	}
-	for sid := range sys.arenaLoadMap {
-		if sid != lastLoadedFrame {
-			sys.arenaLoadMap[sid].Free()
-			sys.arenaLoadMap[sid] = nil
-			delete(sys.arenaLoadMap, sid)
-		}
-	}
-	sys.loadPool.Free(stateIdx)
-
-	r.saveStates[stateIdx].LoadState(stateIdx)
-
-	if r.config.DesyncTest && r.config.StateLogsEnabled {
-		r.log.logState("Loading", stateIdx, r.saveStates[stateIdx])
-	}
-
-	sys.statePool.gameStatePool.Put(r.saveStates[stateIdx])
-
-	// Drop the entry alongside the Put, or a later Get can hand out a stale state
-	delete(r.saveStates, stateIdx)
-
-	lastLoadedFrame = stateIdx
-}
-
-// Called when the GGPO backend needs the game to simulate a single frame
-// This can happen multiple times per displayed frame during a rollback
-func (r *RollbackSession) AdvanceFrame(flags int) {
-	// This flag allows the game logic to re-run while knowing it's in a rollback
-	// Will be useful later
-	r.inRollback = true
-	defer func() {
-		r.inRollback = false
-	}()
-
-	// Make sure we fetch the inputs from GGPO and use these to update
-	// the game state instead of reading from the keyboard.
-	// Get the confirmed inputs from the GGPO backend for the frame being simulated
-	var disconnectFlags int
-	inputs, ggpoerr := r.backend.SyncInput(&disconnectFlags)
-
-	// Run frame again using confirmed inputs
-	if ggpoerr == nil {
-		sys.rollback.ggpoInputs, sys.rollback.ggpoAnalogInputs = decodeInputs(inputs)
-		if r.recording != nil {
-			r.RecordReplayFrame(r.netTime, sys.rollback.ggpoInputs, sys.rollback.ggpoAnalogInputs)
-			r.netTime++
-		}
-		// As in runFrame(): commit rollback re-simulated frames to GGPO even if this frame exits gameplay.
-		_ = sys.rollback.simulateFrame()
-		defer func() {
-			if re := recover(); re != nil {
-				if r.config.DesyncTest {
-					r.log.updateStateLogs()
-					r.log.saveStateLogs()
-					panic("RaiseDesyncError")
-				}
-			}
-		}()
-
-		// Notify GGPO that frame has advanced
-		err := r.backend.AdvanceFrame(r.LiveChecksum())
-		if err != nil {
-			panic(err)
-		}
-	}
-}
-
-func (r *RollbackSession) OnEvent(info *ggpo.Event) {
-	switch info.Code {
-	case ggpo.EventCodeConnectedToPeer:
-		r.connected = true
-	case ggpo.EventCodeSynchronizingWithPeer:
-		r.syncProgress = 100 * (info.Count / info.Total)
-	case ggpo.EventCodeSynchronizedWithPeer:
-		r.syncProgress = 100
-		r.synchronized = true
-	case ggpo.EventCodeRunning:
-		fmt.Println("EventCodeRunning")
-	case ggpo.EventCodeDisconnectedFromPeer:
-		if sys.postMatchFlg {
-			return
-		}
-		if r.config.StateLogsEnabled {
-			r.log.saveStateLogs()
-		}
-		fmt.Println("EventCodeDisconnectedFromPeer")
-		sys.endMatch = true
-		r.SaveReplay()
-		if sys.sessionWarning == "" {
-			sys.sessionWarning = fmt.Sprintf(sys.motif.WarningInfo.Text.Text["disconnect"], int(info.Player))
-		}
-	case ggpo.EventCodeTimeSync:
-		fmt.Printf("EventCodeTimeSync: FramesAhead %f TimeSyncPeriodInFrames: %d\n", info.FramesAhead, info.TimeSyncPeriodInFrames)
-		r.loopTimer.OnGGPOTimeSyncEvent(info.FramesAhead)
-	case ggpo.EventCodeDesync:
-		if r.config.StateLogsEnabled {
-			r.log.saveStateLogs()
-		}
-		fmt.Println("EventCodeDesync")
-		log.Printf("Rollback desync detected")
-		sys.esc = true
-		r.SaveReplay()
-		sys.sessionWarning = sys.motif.WarningInfo.Text.Text["desync"]
-	case ggpo.EventCodeConnectionInterrupted:
-		fmt.Println("EventCodeconnectionInterrupted")
-	case ggpo.EventCodeConnectionResumed:
-		fmt.Println("EventCodeconnectionInterrupted")
-	}
-}
-
-func NewRollbackSession(config RollbackProperties) RollbackSession {
-	r := RollbackSession{}
-	r.saveStates = make(map[int]*GameState)
-	r.players = make([]ggpo.Player, 2)       // MaxPlayerNo
-	r.handles = make([]ggpo.PlayerHandle, 2) // MaxPlayerNo
-	r.config = config
-	r.loopTimer = NewLoopTimer(60, 100)
-	r.timestamp = time.Now().Format("2006-01-02_15-04-05")
-	r.log = NewRollbackLogger(r.timestamp)
-	r.replayInputs = make([][REPLAY_NUM_INPUTS]InputBits, 0)
-	r.replayAnalogInputs = make([][REPLAY_NUM_INPUTS][6]int8, 0)
-	r.inputs = make(map[int][MaxPlayerNo]InputBits)
-	r.analogInputs = make(map[int][MaxPlayerNo][6]int8)
-	return r
-
-}
-
-func encodeInputs(inputs InputBits) []byte {
-	return writeI16(int16(inputs))
-}
-
-func (rs *RollbackSession) LiveChecksum() uint32 {
+func liveChecksum() uint32 {
 	// System variables. Check always
-	buf := writeI32(sys.randseed)
-	buf = append(buf, writeI32(sys.matchTime)...)
-	buf = append(buf, writeI32(sys.curRoundTime)...)
+	buf := binary.BigEndian.AppendUint32(make([]byte, 0, 512), uint32(sys.randseed))
+	buf = binary.BigEndian.AppendUint32(buf, uint32(sys.matchTime))
+	buf = binary.BigEndian.AppendUint32(buf, uint32(sys.curRoundTime))
 	for i := range sys.scorePoints {
 		buf = binary.BigEndian.AppendUint32(buf, math.Float32bits(sys.scorePoints[i]))
 		buf = binary.BigEndian.AppendUint32(buf, uint32(sys.comboCount[i]))
@@ -940,168 +706,76 @@ func (rs *RollbackSession) LiveChecksum() uint32 {
 	return crc32.ChecksumIEEE(buf)
 }
 
-func (rs *RollbackSession) Input(time int32, player int) (input InputBits) {
-	inputs := rs.inputs[int(time)]
-	input = inputs[player]
-	return
+type matchStats struct {
+	network     gekko.NetworkStats
+	rollback    gekko.RollbackStats
+	framesAhead float32
+	spectators  int
 }
 
-func (rs *RollbackSession) AnyButton() bool {
-	for i := 0; i < len(rs.inputs[len(rs.inputs)-1]); i++ {
-		if rs.Input(sys.matchTime, i)&IB_anybutton != 0 {
-			return true
+func (rs *RollbackSystem) stats() (matchStats, bool) {
+	r := rs.session
+	if r == nil || r.nc == nil || r.nc.session == nil {
+		return matchStats{}, false
+	}
+	if time.Since(r.cachedAt) >= statsInterval {
+		r.cachedAt = time.Now()
+		r.cached = matchStats{
+			network:     r.game.NetworkStats(1 - r.nc.localPlayer()),
+			rollback:    r.game.RollbackStats(),
+			framesAhead: r.framesAhead,
+			spectators:  len(r.nc.link.Peers(netlink.Spectator)),
 		}
 	}
-	return false
+	return r.cached, true
 }
 
-func (rs *RollbackSession) InitP1(numPlayers int, localPort int, remotePort int, remoteIp string) error {
-	if rs.config.GgpoLogsEnabled {
-		logFileName := fmt.Sprintf("save/logs/Rollback-%s.log", rs.timestamp)
-		f, err := os.OpenFile(logFileName, os.O_CREATE|os.O_RDWR, 0666)
-		if err != nil {
-			panic(err)
-		}
-		logger := log.New(f, "Logger:", log.Ldate|log.Ltime|log.Lshortfile)
-		ggpo.EnableLogs()
-		ggpo.SetLogger(logger)
-	}
-
-	var inputBits InputBits = 0
-	var inputAxes [6]int8 = [6]int8{}
-	var inputSize int = len(encodeInputs(inputBits)) + len(inputAxes)
-
-	player := ggpo.NewLocalPlayer(20, 1)
-	player2 := ggpo.NewRemotePlayer(20, 2, remoteIp, remotePort)
-	rs.players = append(rs.players, player)
-	rs.players = append(rs.players, player2)
-
-	peer := ggpo.NewPeer(rs, localPort, numPlayers, inputSize)
-	rs.backend = &peer
-
-	if err := peer.InitializeConnection(); err != nil {
-		return err
-	}
-
-	var handle ggpo.PlayerHandle
-	result := peer.AddPlayer(&player, &handle)
-	if result != nil {
-		panic("panic")
-	}
-	rs.handles = append(rs.handles, handle)
-	var handle2 ggpo.PlayerHandle
-	result = peer.AddPlayer(&player2, &handle2)
-	if result != nil {
-		panic("panic")
-	}
-	rs.handles = append(rs.handles, handle2)
-	rs.currentPlayer = int(handle)
-	rs.currentPlayerHandle = handle
-	rs.remotePlayerHandle = handle2
-
-	peer.SetDisconnectTimeout(rs.config.DisconnectTimeout)
-	peer.SetDisconnectNotifyStart(rs.config.DisconnectNotifyStart)
-	peer.SetFrameDelay(handle, rs.config.FrameDelay)
-
-	peer.Start()
-	return nil
+func formatFrames(frame int) string {
+	seconds := Max(0, frame) / 60
+	return fmt.Sprintf("%d:%02d", seconds/60, seconds%60)
 }
 
-func (rs *RollbackSession) InitP2(numPlayers int, localPort int, remotePort int, remoteIp string) error {
-	if rs.config.GgpoLogsEnabled {
-		logFileName := fmt.Sprintf("save/logs/Rollback-%s.log", rs.timestamp)
-		f, err := os.OpenFile(logFileName, os.O_CREATE|os.O_RDWR, 0666)
-		if err != nil {
-			panic(err)
+func (rs *RollbackSystem) statusLines() (lines []string) {
+	r := rs.session
+	if r == nil {
+		return nil
+	}
+	if stats, ok := rs.stats(); ok && sys.cfg.Netplay.ShowStats {
+		lines = append(lines,
+			fmt.Sprintf("Ping %.0fms  Jitter %.0fms  Up %.1fkB/s  Down %.1fkB/s", stats.network.AvgPing, stats.network.Jitter, stats.network.KBSent, stats.network.KBReceived),
+			fmt.Sprintf("Rollback %d  Avg %.1f  Max %d  Ahead %.1f  Stalls %d  Spectators %d", stats.rollback.LastFrames, stats.rollback.AvgFrames, stats.rollback.MaxFrames, stats.framesAhead, stats.rollback.Stalls, stats.spectators))
+	}
+	if p := rs.playback(); p != nil && (sys.cfg.Netplay.ShowStats || p.playbackSpeed() != 1 || time.Now().Before(p.statsUntil)) {
+		state := fmt.Sprintf("%gx", p.playbackSpeed())
+		if p.paused {
+			state = "Paused"
 		}
-		logger := log.New(f, "Logger:", log.Ldate|log.Ltime|log.Lshortfile)
-		ggpo.EnableLogs()
-		ggpo.SetLogger(logger)
+		frame, _, last, _ := p.game.PlaybackPosition()
+		line := fmt.Sprintf("%s  %s / %s", state, formatFrames(frame), formatFrames(last))
+		if p.replayDesync {
+			line += "  Desync"
+		}
+		lines = append(lines, line)
 	}
-
-	var inputBits InputBits = 0
-	var inputAxes [6]int8 = [6]int8{}
-	var inputSize int = len(encodeInputs(inputBits)) + len(inputAxes)
-
-	player := ggpo.NewRemotePlayer(20, 1, remoteIp, remotePort)
-	player2 := ggpo.NewLocalPlayer(20, 2)
-	rs.players = append(rs.players, player)
-	rs.players = append(rs.players, player2)
-
-	peer := ggpo.NewPeer(rs, localPort, numPlayers, inputSize)
-	rs.backend = &peer
-
-	if err := peer.InitializeConnection(); err != nil {
-		return err
-	}
-
-	var handle ggpo.PlayerHandle
-	result := peer.AddPlayer(&player, &handle)
-	if result != nil {
-		panic("panic")
-	}
-	rs.handles = append(rs.handles, handle)
-	var handle2 ggpo.PlayerHandle
-	result = peer.AddPlayer(&player2, &handle2)
-	if result != nil {
-		panic("panic")
-	}
-	rs.handles = append(rs.handles, handle2)
-	rs.currentPlayer = int(handle2)
-	rs.currentPlayerHandle = handle2
-	rs.remotePlayerHandle = handle
-
-	peer.SetDisconnectTimeout(rs.config.DisconnectTimeout)
-	peer.SetDisconnectNotifyStart(rs.config.DisconnectNotifyStart)
-	peer.SetFrameDelay(handle2, rs.config.FrameDelay)
-
-	peer.Start()
-	return nil
+	return lines
 }
 
-func (rs *RollbackSession) InitSyncTest(numPlayers int) {
-	rs.syncTest = true
-	if rs.config.GgpoLogsEnabled {
-		logFileName := fmt.Sprintf("save/logs/Rollback-Desync-Test-%s.log", rs.timestamp)
-		f, err := os.OpenFile(logFileName, os.O_CREATE|os.O_RDWR, 0666)
-		if err != nil {
-			panic(err)
-		}
-		logger := log.New(f, "Logger:", log.Ldate|log.Ltime|log.Lshortfile)
-		ggpo.EnableLogs()
-		ggpo.SetLogger(logger)
+func (s *System) drawSessionStatus() {
+	lines := s.rollback.statusLines()
+	if len(lines) == 0 || s.debugFont == nil || s.debugFont.fnt == nil {
+		return
 	}
-
-	var inputBits InputBits = 0
-	var inputAxes [6]int8 = [6]int8{}
-	var inputSize int = len(encodeInputs(inputBits)) + len(inputAxes)
-
-	player := ggpo.NewLocalPlayer(20, 1)
-	player2 := ggpo.NewLocalPlayer(20, 2)
-	rs.players = append(rs.players, player)
-	rs.players = append(rs.players, player2)
-
-	//peer := ggpo.NewPeer(sys.rollbackNetwork, localPort, numPlayers, inputSize)
-	peer := ggpo.NewSyncTest(rs, numPlayers, rs.config.DesyncTestFrames, inputSize, true)
-	rs.backend = &peer
-
-	//
-	peer.InitializeConnection()
-	peer.Start()
-
-	var handle ggpo.PlayerHandle
-	result := peer.AddPlayer(&player, &handle)
-	if result != nil {
-		panic("panic")
+	state := s.captureAspectState()
+	defer s.restoreAspectState(state)
+	panel := aspectStateForSize(s.scrrect[2], s.scrrect[3])
+	scaleX, scaleY := s.debugTextScale(panel)
+	x, y := (320-panel.gameWidth)/2+1, 240-panel.gameHeight
+	s.debugFont.SetColor(255, 255, 255, 255)
+	for _, line := range lines {
+		y += float32(s.debugFont.fnt.Size[1]) * s.debugFont.yscl / scaleY
+		s.withAspectState(panel, func() {
+			s.debugFont.fnt.Print(line, x, y, s.debugFont.xscl/scaleX, s.debugFont.yscl/scaleY, 0,
+				Rotation{0, 0, 0}, 0, 0, 0, 1, &s.scrrect, s.debugFont.palfx, s.debugFont.frgba)
+		})
 	}
-	rs.handles = append(rs.handles, handle)
-	var handle2 ggpo.PlayerHandle
-	result = peer.AddPlayer(&player2, &handle2)
-	if result != nil {
-		panic("panic")
-	}
-	rs.handles = append(rs.handles, handle2)
-
-	peer.SetDisconnectTimeout(3000)
-	peer.SetDisconnectNotifyStart(1000)
 }

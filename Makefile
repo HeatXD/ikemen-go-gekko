@@ -28,12 +28,14 @@ srcFiles=src/resources/defaultConfig.ini \
 	src/main.go \
 	src/motif.go \
 	src/music.go \
+	src/netconn.go \
 	src/netplay.go \
 	src/rect.go \
 	src/render.go \
 	src/render_gl33.go \
 	src/render_gles32.go \
 	src/render_vk.go \
+	src/replay.go \
 	src/rollback.go \
 	src/script.go \
 	src/select_params.go \
@@ -53,7 +55,9 @@ srcFiles=src/resources/defaultConfig.ini \
 	src/util_linux.go \
 	src/util_raw.go \
 	src/util_windows.go \
-	src/video_ffmpeg.go
+	src/video_ffmpeg.go \
+	$(wildcard gekko/*) \
+	$(wildcard netlink/*)
 	
 
 # Windows 64-bit target

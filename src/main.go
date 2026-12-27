@@ -271,8 +271,7 @@ func processCommandLine() {
 -width <num>            Sets game width
 -height <num>           Sets game height
 -setvolume <num>        Sets master volume to <num> (0-100)
--tcpport <num>          Overrides host TCP port number
--udpport <num>          Overrides rollback UDP port number
+-port <num>             Overrides netplay UDP port number
 	
 Quick VS Options:
 -p<n> <playername>      Loads player n, eg. -p3 kfm
@@ -291,6 +290,9 @@ Quick VS Options:
 -s <stagename>          Loads stage <stagename>
 -loadmotif              Fully loads motif/chars/stages
 -ip <hostip>            Connect to <hostip> for netplay; leave blank for host
+-record <path>          Records the -ip session to a replay file
+-watch <hostip>         Spectates the -ip session of <hostip>
+-replay <path>          Plays a replay recorded with -record
 	
 Debug Options:
 -nojoy                  Disables joysticks

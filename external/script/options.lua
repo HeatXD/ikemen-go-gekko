@@ -211,14 +211,18 @@ options.t_itemname = {
 			modifyGameOption('Arcade.AI.RandomColor', false)
 			modifyGameOption('Arcade.AI.SurvivalColor', true)
 			modifyGameOption('Arcade.AI.Ramping', true)
-			modifyGameOption('Netplay.RollbackNetcode', true)
 			modifyGameOption('Netplay.ListenPort', 7500)
-			modifyGameOption('Netplay.Rollback.Port', 7500)
+			modifyGameOption('Netplay.Spectators', 4)
+			modifyGameOption('Netplay.SpectatorDelay', 0)
+			modifyGameOption('Netplay.ShowStats', false)
 			modifyGameOption('Netplay.Rollback.FrameDelay', 2)
-			--modifyGameOption('Netplay.Rollback.DisconnectNotifyStart', 1000)
-			--modifyGameOption('Netplay.Rollback.DisconnectTimeout', 3000)
+			modifyGameOption('Netplay.Rollback.PredictionWindow', 8)
+			modifyGameOption('Netplay.Rollback.Runahead', 0)
+			modifyGameOption('Netplay.Rollback.LimitedSaving', false)
+			modifyGameOption('Netplay.Rollback.DesyncDetection', true)
+			modifyGameOption('Netplay.Rollback.DisconnectTimeout', 3000)
 			--modifyGameOption('Netplay.Rollback.StateLogsEnabled', false)
-			--modifyGameOption('Netplay.Rollback.GgpoLogsEnabled', false)
+			--modifyGameOption('Netplay.Rollback.GekkoLogsEnabled', false)
 			--modifyGameOption('Netplay.Rollback.SaveStageData', false)
 			--modifyGameOption('Netplay.Rollback.DesyncTest', false)
 			--modifyGameOption('Netplay.Rollback.DesyncTestFrames', false)
@@ -1239,21 +1243,7 @@ options.t_itemname = {
 		end
 		return true
 	end,
-	--Rollback Netcode
-	['netcode'] = function(t, item, cursorPosY, moveTxt)
-		if getInput(-1, motif.option_info.menu.add.key, motif.option_info.menu.subtract.key, motif.option_info.menu.done.key) then
-			sndPlay(motif.Snd, motif.option_info.cursor.move.snd[1], motif.option_info.cursor.move.snd[2])
-			if gameOption('Netplay.RollbackNetcode') then
-				modifyGameOption('Netplay.RollbackNetcode', false)
-			else
-				modifyGameOption('Netplay.RollbackNetcode', true)
-			end
-			t.items[item].vardisplay = options.t_vardisplay['netcode']()
-			options.modified = true
-		end
-		return true
-	end,
-	--Host Port (TCP)
+	--Host Port (UDP)
 	['portchange'] = function(t, item, cursorPosY, moveTxt)
 		if getInput(-1, motif.option_info.menu.done.key) then
 			sndPlay(motif.Snd, motif.option_info.cursor.move.snd[1], motif.option_info.cursor.move.snd[2])
@@ -1272,43 +1262,6 @@ options.t_itemname = {
 			else
 				sndPlay(motif.Snd, motif.option_info.cancel.snd[1], motif.option_info.cancel.snd[2])
 			end
-		end
-		return true
-	end,
-	--Rollback Port (UDP)
-	['rollbackport'] = function(t, item, cursorPosY, moveTxt)
-		if getInput(-1, motif.option_info.menu.done.key) then
-			sndPlay(motif.Snd, motif.option_info.cursor.move.snd[1], motif.option_info.cursor.move.snd[2])
-			local port = tonumber(main.f_drawInput(
-				motif.option_info.textinput.TextSpriteData,
-				motif.option_info.textinput.text.port,
-				motif.option_info,
-				motif.optionbgdef,
-				motif.option_info.textinput.overlay.RectData
-			))
-			if port ~= nil and port == math.floor(port) and port >= 1 and port <= 65535 then
-				sndPlay(motif.Snd, motif.option_info.cursor.done.snd[1], motif.option_info.cursor.done.snd[2])
-				modifyGameOption('Netplay.Rollback.Port', port)
-				t.items[item].vardisplay = options.t_vardisplay['rollbackport']()
-				options.modified = true
-			else
-				sndPlay(motif.Snd, motif.option_info.cancel.snd[1], motif.option_info.cancel.snd[2])
-			end
-		end
-		return true
-	end,
-	--Rollback Frame Delay
-	['framedelay'] = function(t, item, cursorPosY, moveTxt)
-		if getInput(-1, motif.option_info.menu.add.key) and gameOption('Netplay.Rollback.FrameDelay') < 10 then
-			sndPlay(motif.Snd, motif.option_info.cursor.move.snd[1], motif.option_info.cursor.move.snd[2])
-			modifyGameOption('Netplay.Rollback.FrameDelay', gameOption('Netplay.Rollback.FrameDelay') + 1)
-			t.items[item].vardisplay = options.t_vardisplay['framedelay']()
-			options.modified = true
-		elseif getInput(-1, motif.option_info.menu.subtract.key) and gameOption('Netplay.Rollback.FrameDelay') > 0 then
-			sndPlay(motif.Snd, motif.option_info.cursor.move.snd[1], motif.option_info.cursor.move.snd[2])
-			modifyGameOption('Netplay.Rollback.FrameDelay', gameOption('Netplay.Rollback.FrameDelay') - 1)
-			t.items[item].vardisplay = options.t_vardisplay['framedelay']()
-			options.modified = true
 		end
 		return true
 	end,
@@ -1561,9 +1514,6 @@ options.t_vardisplay = {
 	['resolution'] = function()
 		return gameOption('Video.GameWidth') .. 'x' .. gameOption('Video.GameHeight')
 	end,
-	['rollbackport'] = function()
-		return gameOption('Netplay.Rollback.Port')
-	end,
 	['roundsnumsimul'] = function()
 		return gameOption('Options.Simul.Match.Wins')
 	end,
@@ -1615,13 +1565,54 @@ options.t_vardisplay = {
 	['windowscalemode'] = function()
 		return options.f_boolDisplay(gameOption('Video.WindowScaleMode'), motif.option_info.menu.valuename.bilinear, motif.option_info.menu.valuename.nearest)
 	end,
-	['netcode'] = function()
-		return options.f_boolDisplay(gameOption('Netplay.RollbackNetcode'), motif.option_info.menu.valuename.rollbacknetcode, motif.option_info.menu.valuename.delaynetcode)
-	end,
-	['framedelay'] = function()
-		return gameOption('Netplay.Rollback.FrameDelay')
-	end,
 }
+
+local function f_netplayNumber(itemname, option, min, max, step, suffix)
+	options.t_vardisplay[itemname] = function()
+		return gameOption(option) .. (suffix or '')
+	end
+	options.t_itemname[itemname] = function(t, item, cursorPosY, moveTxt)
+		local change = 0
+		if getInput(-1, motif.option_info.menu.add.key) then
+			change = step
+		elseif getInput(-1, motif.option_info.menu.subtract.key) then
+			change = -step
+		end
+		local value = math.max(min, math.min(max, gameOption(option) + change))
+		if value ~= gameOption(option) then
+			sndPlay(motif.Snd, motif.option_info.cursor.move.snd[1], motif.option_info.cursor.move.snd[2])
+			modifyGameOption(option, value)
+			t.items[item].vardisplay = options.t_vardisplay[itemname]()
+			options.modified = true
+		end
+		return true
+	end
+end
+
+local function f_netplayToggle(itemname, option)
+	options.t_vardisplay[itemname] = function()
+		return options.f_boolDisplay(gameOption(option), motif.option_info.menu.valuename.enabled, motif.option_info.menu.valuename.disabled)
+	end
+	options.t_itemname[itemname] = function(t, item, cursorPosY, moveTxt)
+		if getInput(-1, motif.option_info.menu.add.key, motif.option_info.menu.subtract.key, motif.option_info.menu.done.key) then
+			sndPlay(motif.Snd, motif.option_info.cursor.move.snd[1], motif.option_info.cursor.move.snd[2])
+			modifyGameOption(option, not gameOption(option))
+			t.items[item].vardisplay = options.t_vardisplay[itemname]()
+			options.modified = true
+		end
+		return true
+	end
+end
+
+f_netplayNumber('framedelay', 'Netplay.Rollback.FrameDelay', 0, 30, 1)
+f_netplayNumber('predictionwindow', 'Netplay.Rollback.PredictionWindow', 0, 16, 1)
+f_netplayNumber('runahead', 'Netplay.Rollback.Runahead', 0, 8, 1)
+f_netplayNumber('disconnecttimeout', 'Netplay.Rollback.DisconnectTimeout', 1000, 15000, 500, 'ms')
+f_netplayNumber('spectators', 'Netplay.Spectators', 0, 16, 1)
+f_netplayNumber('spectatordelay', 'Netplay.SpectatorDelay', 0, 600, 30)
+f_netplayToggle('limitedsaving', 'Netplay.Rollback.LimitedSaving')
+f_netplayToggle('desyncdetection', 'Netplay.Rollback.DesyncDetection')
+f_netplayToggle('netstats', 'Netplay.ShowStats')
 
 -- Returns setting value rendered alongside menu item name (calls appropriate
 -- function from t_vardisplay table)
