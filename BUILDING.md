@@ -26,7 +26,7 @@ pacman -S --noconfirm \
 ### Build 64-bit (Ikemen_GO.exe)
 
 ```bash
-git clone https://github.com/ikemen-engine/Ikemen-GO.git
+git clone --recurse-submodules https://github.com/ikemen-engine/Ikemen-GO.git
 cd Ikemen-GO
 # build.sh (matches CI default)
 ./build/build.sh Win64
@@ -76,7 +76,7 @@ sudo apt update && sudo apt install -y \
 ### Build x86-64 (Ikemen_GO_Linux)
 
 ```bash
-git clone https://github.com/ikemen-engine/Ikemen-GO.git
+git clone --recurse-submodules https://github.com/ikemen-engine/Ikemen-GO.git
 cd Ikemen-GO
 # build.sh (matches CI default)
 ./build/build.sh Linux
@@ -129,7 +129,7 @@ brew update && brew install git go pkg-config nasm libxmp sdl2 molten-vk
 ### Build (Apple Silicon default)
 
 ```bash
-git clone https://github.com/ikemen-engine/Ikemen-GO.git
+git clone --recurse-submodules https://github.com/ikemen-engine/Ikemen-GO.git
 cd Ikemen-GO
 # build.sh (matches CI default)
 ./build/build.sh MacOSARM
