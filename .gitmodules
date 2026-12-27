@@ -1,3 +1,6 @@
 [submodule "thirdparty/GekkoNet"]
 	path = thirdparty/GekkoNet
 	url = https://github.com/HeatXD/GekkoNet.git
+[submodule "thirdparty/enet"]
+	path = thirdparty/enet
+	url = https://github.com/zpl-c/enet
