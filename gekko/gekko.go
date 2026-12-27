@@ -6,12 +6,15 @@ package gekko
 #cgo CPPFLAGS: -I${SRCDIR}/../thirdparty/GekkoNet/GekkoLib/include/private
 #cgo CPPFLAGS: -I${SRCDIR}/../thirdparty/GekkoNet/GekkoLib/thirdparty
 #cgo CXXFLAGS: -std=c++20 -O2 -w
+#include <stdlib.h>
 #include "bridge.h"
 */
 import "C"
 
 import (
+	"encoding/binary"
 	"errors"
+	"math/rand"
 	"unsafe"
 )
 
@@ -30,11 +33,20 @@ const (
 	PlayerConnected    SessionEventType = C.GekkoPlayerConnected
 	PlayerDisconnected SessionEventType = C.GekkoPlayerDisconnected
 	SessionStarted     SessionEventType = C.GekkoSessionStarted
+	SpectatorPaused    SessionEventType = C.GekkoSpectatorPaused
+	SpectatorUnpaused  SessionEventType = C.GekkoSpectatorUnpaused
 	DesyncDetected     SessionEventType = C.GekkoDesyncDetected
+	ReplayFinished     SessionEventType = C.GekkoReplayFinished
+	ReplayDesync       SessionEventType = C.GekkoReplayDesync
 )
+
+const tokenSize = 8
 
 type Config struct {
 	Players          int
+	Spectators       int
+	SpectatorDelay   int
+	LimitedSaving    bool
 	InputSize        int
 	PredictionWindow int
 	DesyncDetection  bool
@@ -50,9 +62,10 @@ type SessionEvent struct {
 }
 
 type Handler interface {
-	Advance(frame int, inputs []byte, rollingBack bool)
-	Save(frame int) uint32
+	Advance(frame int, inputs []byte, rollingBack, runningAhead bool)
+	Save(frame int) (checksum uint32)
 	Load(frame int)
+	LoadRemote(frame int)
 }
 
 type NetworkStats struct {
@@ -67,30 +80,57 @@ type RollbackStats struct {
 
 type Session struct {
 	bridge *C.GekkoBridge
-	send   func([]byte)
+	send   func(peer byte, packet []byte)
+	owner  uint32
 }
 
-func NewGameSession(cfg Config, send func([]byte)) (*Session, error) {
-	return newSession(C.GekkoGameSession, cfg, send)
+func NewGameSession(cfg Config, send func(peer byte, packet []byte)) (*Session, error) {
+	return newSession(C.GekkoGameSession, &cfg, send)
+}
+
+func NewSpectatorSession(cfg Config, send func(peer byte, packet []byte)) (*Session, error) {
+	return newSession(C.GekkoSpectateSession, &cfg, send)
+}
+
+func NewReplaySession(replay []byte) (*Session, error) {
+	if len(replay) == 0 {
+		return nil, errors.New("empty GekkoNet replay")
+	}
+	s, err := newSession(C.GekkoReplaySession, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !C.gekko_load_replay(s.handle(), (*C.uchar)(&replay[0]), C.uint(len(replay))) {
+		s.Close()
+		return nil, errors.New("cannot load the GekkoNet replay")
+	}
+	return s, nil
 }
 
 func NewStressSession(cfg Config) (*Session, error) {
-	return newSession(C.GekkoStressSession, cfg, nil)
+	return newSession(C.GekkoStressSession, &cfg, nil)
 }
 
-func newSession(kind C.GekkoSessionType, cfg Config, send func([]byte)) (*Session, error) {
-	c := C.GekkoConfig{
-		num_players:                 C.uchar(cfg.Players),
-		input_size:                  C.uint(cfg.InputSize),
-		max_input_prediction_window: C.uchar(cfg.PredictionWindow),
-		desync_detection:            C.bool(cfg.DesyncDetection),
-		check_distance:              C.uint(cfg.CheckDistance),
+func newSession(kind C.GekkoSessionType, cfg *Config, send func(peer byte, packet []byte)) (*Session, error) {
+	var config *C.GekkoConfig
+	if cfg != nil {
+		config = &C.GekkoConfig{
+			num_players:                 C.uchar(cfg.Players),
+			max_spectators:              C.uchar(cfg.Spectators),
+			spectator_delay:             C.uint(cfg.SpectatorDelay),
+			state_size:                  tokenSize,
+			limited_saving:              C.bool(cfg.LimitedSaving),
+			input_size:                  C.uint(cfg.InputSize),
+			max_input_prediction_window: C.uchar(cfg.PredictionWindow),
+			desync_detection:            C.bool(cfg.DesyncDetection),
+			check_distance:              C.uint(cfg.CheckDistance),
+		}
 	}
-	bridge := C.bridge_create(kind, &c)
+	bridge := C.bridge_create(kind, config)
 	if bridge == nil {
 		return nil, errors.New("cannot create a GekkoNet session")
 	}
-	return &Session{bridge: bridge, send: send}, nil
+	return &Session{bridge: bridge, send: send, owner: rand.Uint32()}, nil
 }
 
 func (s *Session) Close() {
@@ -105,11 +145,91 @@ func (s *Session) handle() *C.GekkoSession {
 }
 
 func (s *Session) AddLocalPlayer() int {
-	return int(C.gekko_add_actor(s.handle(), C.GekkoLocalPlayer, nil))
+	return int(C.bridge_add_actor(s.bridge, C.GekkoLocalPlayer, 0))
 }
 
-func (s *Session) AddRemotePlayer() int {
-	return int(C.bridge_add_remote(s.bridge))
+func (s *Session) AddRemotePlayer(peer byte) int {
+	return int(C.bridge_add_actor(s.bridge, C.GekkoRemotePlayer, C.uchar(peer)))
+}
+
+func (s *Session) AddSpectator(peer byte) int {
+	return int(C.bridge_add_actor(s.bridge, C.GekkoSpectator, C.uchar(peer)))
+}
+
+func (s *Session) Disconnect(actor int) bool {
+	ok := bool(C.bridge_disconnect(s.bridge, C.int(actor)))
+	s.flush()
+	return ok
+}
+
+func (s *Session) SetRunahead(frames int) {
+	C.gekko_set_runahead(s.handle(), C.uchar(frames))
+}
+
+func (s *Session) SetPredictionWindow(frames int) {
+	C.gekko_set_input_prediction_window(s.handle(), C.uchar(frames))
+}
+
+func (s *Session) SpectatorBufferedFrames() int {
+	return int(C.gekko_spectator_buffered_frames(s.handle()))
+}
+
+func (s *Session) StartRecording(checksumInterval int, userData []byte) bool {
+	if !C.gekko_start_recording(s.handle(), false, false) {
+		return false
+	}
+	if checksumInterval > 0 {
+		C.gekko_record_checksums(s.handle(), C.uint(checksumInterval))
+	}
+	if len(userData) > 0 {
+		C.gekko_set_replay_user_data(s.handle(), unsafe.Pointer(&userData[0]), C.uint(len(userData)))
+	}
+	return true
+}
+
+func (s *Session) StopRecording() []byte {
+	var length C.uint
+	data := C.gekko_stop_recording(s.handle(), &length)
+	return C.GoBytes(unsafe.Pointer(data), C.int(length))
+}
+
+func (s *Session) PeekRecording() []byte {
+	var length C.uint
+	data := C.gekko_peek_recording(s.handle(), &length)
+	return C.GoBytes(unsafe.Pointer(data), C.int(length))
+}
+
+func (s *Session) ReplayUserData() []byte {
+	var length C.uint
+	data := C.gekko_replay_user_data(s.handle(), &length)
+	return C.GoBytes(unsafe.Pointer(data), C.int(length))
+}
+
+func (s *Session) EnableRewind(maxFrames, interval int) bool {
+	return bool(C.gekko_enable_rewind(s.handle(), C.uint(maxFrames), C.uint(interval)))
+}
+
+func (s *Session) SetPlaybackSpeed(speed float32) bool {
+	return bool(C.gekko_set_playback_speed(s.handle(), C.float(speed)))
+}
+
+func (s *Session) Seek(frame int) bool {
+	return bool(C.gekko_seek(s.handle(), C.int(frame)))
+}
+
+func (s *Session) PlaybackPosition() (frame, first, last int, ok bool) {
+	var f, a, b C.int
+	ok = bool(C.gekko_playback_position(s.handle(), &f, &a, &b))
+	return int(f), int(a), int(b), ok
+}
+
+func SetLogFile(path string) bool {
+	if path == "" {
+		return bool(C.gekko_default_logger_set_file(nil))
+	}
+	name := C.CString(path)
+	defer C.free(unsafe.Pointer(name))
+	return bool(C.gekko_default_logger_set_file(name))
 }
 
 func (s *Session) SetLocalDelay(player, frames int) {
@@ -124,9 +244,9 @@ func (s *Session) AddLocalInput(player int, input []byte) {
 	C.gekko_add_local_input(s.handle(), C.int(player), unsafe.Pointer(&input[0]))
 }
 
-func (s *Session) Receive(packet []byte) {
+func (s *Session) Receive(peer byte, packet []byte) {
 	if len(packet) > 0 {
-		C.bridge_receive(s.bridge, unsafe.Pointer(&packet[0]), C.int(len(packet)))
+		C.bridge_receive(s.bridge, C.uchar(peer), unsafe.Pointer(&packet[0]), C.int(len(packet)))
 	}
 }
 
@@ -145,11 +265,21 @@ func (s *Session) Update(h Handler) {
 		switch EventType(event._type) {
 		case EventAdvance:
 			inputs := C.GoBytes(unsafe.Pointer(event.inputs), event.input_len)
-			h.Advance(int(event.frame), inputs, bool(event.rolling_back))
+			h.Advance(int(event.frame), inputs, bool(event.rolling_back), bool(event.running_ahead))
 		case EventSave:
-			C.bridge_set_checksum(events, i, C.uint(h.Save(int(event.frame))))
+			checksum := h.Save(int(event.frame))
+			var state [tokenSize]byte
+			binary.LittleEndian.PutUint32(state[0:], s.owner)
+			binary.LittleEndian.PutUint32(state[4:], uint32(event.frame))
+			C.bridge_store_state(events, i, unsafe.Pointer(&state[0]), tokenSize, C.uint(checksum))
 		case EventLoad:
-			h.Load(int(event.frame))
+			var state [tokenSize]byte
+			copy(state[:], C.GoBytes(unsafe.Pointer(event.state), event.state_len))
+			if binary.LittleEndian.Uint32(state[0:]) == s.owner {
+				h.Load(int(event.frame))
+			} else {
+				h.LoadRemote(int(int32(binary.LittleEndian.Uint32(state[4:]))))
+			}
 		}
 	}
 }
@@ -161,7 +291,7 @@ func (s *Session) flush() {
 	}
 	for i := C.int(0); i < count; i++ {
 		packet := C.bridge_outgoing_packet(s.bridge, i)
-		s.send(C.GoBytes(unsafe.Pointer(packet.data), packet.length))
+		s.send(byte(packet.peer), C.GoBytes(unsafe.Pointer(packet.data), packet.length))
 	}
 	C.bridge_clear_outgoing(s.bridge)
 }

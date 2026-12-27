@@ -5,16 +5,20 @@
 #include <string>
 #include <vector>
 
+struct Packet {
+    unsigned char peer;
+    std::string data;
+};
+
 struct GekkoBridge {
     GekkoSession* session = nullptr;
     GekkoNetAdapter adapter = {};
-    std::vector<std::string> incoming;
-    std::vector<std::string> outgoing;
+    std::vector<Packet> incoming;
+    std::vector<Packet> outgoing;
     std::vector<GekkoNetResult*> results;
 };
 
 static thread_local GekkoBridge* active = nullptr;
-static char remote_address = 1;
 
 struct ActiveScope {
     ActiveScope(GekkoBridge* bridge) { active = bridge; }
@@ -28,10 +32,10 @@ static void* Duplicate(const void* data, size_t length)
     return copy;
 }
 
-static void SendData(GekkoNetAddress*, const char* data, int length)
+static void SendData(GekkoNetAddress* addr, const char* data, int length)
 {
     if (active) {
-        active->outgoing.emplace_back(data, length);
+        active->outgoing.push_back({ *(unsigned char*)addr->data, std::string(data, length) });
     }
 }
 
@@ -45,10 +49,10 @@ static GekkoNetResult** ReceiveData(int* length)
     active->results.clear();
     for (auto& packet : active->incoming) {
         auto result = (GekkoNetResult*)std::malloc(sizeof(GekkoNetResult));
-        result->addr.data = Duplicate(&remote_address, 1);
+        result->addr.data = Duplicate(&packet.peer, 1);
         result->addr.size = 1;
-        result->data = Duplicate(packet.data(), packet.size());
-        result->data_len = (unsigned int)packet.size();
+        result->data = Duplicate(packet.data.data(), packet.data.size());
+        result->data_len = (unsigned int)packet.data.size();
         active->results.push_back(result);
     }
     active->incoming.clear();
@@ -65,9 +69,11 @@ GekkoBridge* bridge_create(GekkoSessionType type, GekkoConfig* config)
         return nullptr;
     }
 
-    gekko_start(bridge->session, config);
+    if (config) {
+        gekko_start(bridge->session, config);
+    }
 
-    if (type != GekkoStressSession) {
+    if (type == GekkoGameSession || type == GekkoSpectateSession) {
         bridge->adapter.send_data = SendData;
         bridge->adapter.receive_data = ReceiveData;
         bridge->adapter.free_data = std::free;
@@ -88,15 +94,21 @@ GekkoSession* bridge_session(GekkoBridge* bridge)
     return bridge->session;
 }
 
-int bridge_add_remote(GekkoBridge* bridge)
+int bridge_add_actor(GekkoBridge* bridge, GekkoPlayerType type, unsigned char peer)
 {
-    GekkoNetAddress address = { &remote_address, 1 };
-    return gekko_add_actor(bridge->session, GekkoRemotePlayer, &address);
+    GekkoNetAddress address = { &peer, 1 };
+    return gekko_add_actor(bridge->session, type, type == GekkoLocalPlayer ? nullptr : &address);
 }
 
-void bridge_receive(GekkoBridge* bridge, const void* data, int length)
+bool bridge_disconnect(GekkoBridge* bridge, int actor)
 {
-    bridge->incoming.emplace_back((const char*)data, length);
+    ActiveScope scope(bridge);
+    return gekko_disconnect_actor(bridge->session, actor);
+}
+
+void bridge_receive(GekkoBridge* bridge, unsigned char peer, const void* data, int length)
+{
+    bridge->incoming.push_back({ peer, std::string((const char*)data, length) });
 }
 
 void bridge_poll(GekkoBridge* bridge)
@@ -119,7 +131,7 @@ int bridge_outgoing(GekkoBridge* bridge)
 BridgePacket bridge_outgoing_packet(GekkoBridge* bridge, int index)
 {
     auto& packet = bridge->outgoing[index];
-    return { packet.data(), (int)packet.size() };
+    return { packet.peer, packet.data.data(), (int)packet.data.size() };
 }
 
 void bridge_clear_outgoing(GekkoBridge* bridge)
@@ -136,6 +148,7 @@ BridgeGameEvent bridge_game_event(GekkoGameEvent** events, int index)
     case GekkoAdvanceEvent:
         result.frame = event->data.adv.frame;
         result.rolling_back = event->data.adv.rolling_back;
+        result.running_ahead = event->data.adv.running_ahead;
         result.inputs = event->data.adv.inputs;
         result.input_len = (int)event->data.adv.input_len;
         break;
@@ -144,6 +157,8 @@ BridgeGameEvent bridge_game_event(GekkoGameEvent** events, int index)
         break;
     case GekkoLoadEvent:
         result.frame = event->data.load.frame;
+        result.state = event->data.load.state;
+        result.state_len = (int)event->data.load.state_len;
         break;
     default:
         break;
@@ -151,9 +166,14 @@ BridgeGameEvent bridge_game_event(GekkoGameEvent** events, int index)
     return result;
 }
 
-void bridge_set_checksum(GekkoGameEvent** events, int index, unsigned int checksum)
+void bridge_store_state(GekkoGameEvent** events, int index, const void* state, int length, unsigned int checksum)
 {
-    *events[index]->data.save.checksum = checksum;
+    auto& save = events[index]->data.save;
+    std::memcpy(save.state, state, length);
+    *save.state_len = (unsigned int)length;
+    if (save.checksum) {
+        *save.checksum = checksum;
+    }
 }
 
 BridgeSessionEvent bridge_session_event(GekkoSessionEvent** events, int index)
@@ -176,6 +196,11 @@ BridgeSessionEvent bridge_session_event(GekkoSessionEvent** events, int index)
         result.frame = event->data.desynced.frame;
         result.local_checksum = event->data.desynced.local_checksum;
         result.remote_checksum = event->data.desynced.remote_checksum;
+        break;
+    case GekkoReplayDesync:
+        result.frame = event->data.replay_desynced.frame;
+        result.local_checksum = event->data.replay_desynced.checksum;
+        result.remote_checksum = event->data.replay_desynced.recorded_checksum;
         break;
     default:
         break;
