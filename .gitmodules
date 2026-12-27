@@ -1,0 +1,3 @@
+[submodule "thirdparty/GekkoNet"]
+	path = thirdparty/GekkoNet
+	url = https://github.com/HeatXD/GekkoNet.git
