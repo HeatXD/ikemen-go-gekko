@@ -2462,9 +2462,11 @@ func (r *Renderer_VK) CreateSwapchain() error {
 
 	//surfaceCapabilities.Deref()
 	imageExtent := surfaceCapabilities.CurrentExtent
-	width, height := sys.window.GetSize()
-	imageExtent.Width = uint32(width)
-	imageExtent.Height = uint32(height)
+	if imageExtent.Width == 0 || imageExtent.Height == 0 || imageExtent.Width == math.MaxUint32 {
+		width, height := sys.window.GetSize()
+		imageExtent.Width = uint32(width)
+		imageExtent.Height = uint32(height)
+	}
 	queueFamily := []uint32{0}
 	swapchainCreateInfo := vk.SwapchainCreateInfo{
 		SType:           vk.StructureTypeSwapchainCreateInfo,
@@ -2505,7 +2507,7 @@ func (r *Renderer_VK) CreateSwapchain() error {
 		return err
 	}
 	r.swapchains[0].format = formats[chosenFormat].Format
-	r.swapchains[0].extent = surfaceCapabilities.CurrentExtent
+	r.swapchains[0].extent = imageExtent
 	//r.swapchains[0].extent.Deref()
 	// for i := range formats {
 	// 	formats[i].Free()
@@ -6205,9 +6207,14 @@ func (r *Renderer_VK) BeginFrame(clearColor bool) {
 	if res != vk.Success {
 		if res == vk.ErrorOutOfDate || res == vk.Suboptimal {
 			LogMessage("[INFO] recreate swapchain")
-			r.RecreateSwapchain()
-			res = vk.AcquireNextImage(r.device, r.swapchains[0].swapchain,
-				vk.MaxUint64, r.semaphores[0], vk.NullFence, &r.swapchains[0].currentImageIndex)
+			for try := 0; try < 10; try++ {
+				r.RecreateSwapchain()
+				res = vk.AcquireNextImage(r.device, r.swapchains[0].swapchain,
+					vk.MaxUint64, r.semaphores[0], vk.NullFence, &r.swapchains[0].currentImageIndex)
+				if res != vk.ErrorOutOfDate {
+					break
+				}
+			}
 			if res != vk.Success {
 				// Try continue execution if error is suboptimal
 				if res == vk.Suboptimal {

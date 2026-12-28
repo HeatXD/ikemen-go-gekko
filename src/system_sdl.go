@@ -17,7 +17,12 @@ type Window struct {
 	closeflag  bool
 }
 
-func (s *System) newWindow(w, h int) (*Window, error) {
+func (s *System) newWindow(w, h int) (window *Window, err error) {
+	onWindowThread(func() { window, err = s.createWindow(w, h) })
+	return
+}
+
+func (s *System) createWindow(w, h int) (*Window, error) {
 	var err error
 	var window *sdl.Window
 	var x, y int32
@@ -189,7 +194,7 @@ func (w *Window) imageToSurface(img image.Image) (*sdl.Surface, error) {
 
 func (w *Window) SetIcon(icon []image.Image) {
 	if surface, err := w.imageToSurface(icon[0]); err == nil {
-		w.Window.SetIcon(surface)
+		onWindowThread(func() { w.Window.SetIcon(surface) })
 	}
 }
 
@@ -237,7 +242,9 @@ func (w *Window) GetScaledViewportSize() (int32, int32, int32, int32) {
 }
 
 func (w *Window) GetClipboardString() string {
-	s, err := sdl.GetClipboardText()
+	var s string
+	var err error
+	onWindowThread(func() { s, err = sdl.GetClipboardText() })
 	if err != nil {
 		return ""
 	}
@@ -245,6 +252,14 @@ func (w *Window) GetClipboardString() string {
 }
 
 func (w *Window) toggleFullscreen() {
+	onWindowThread(w.switchFullscreen)
+	if sys.cfg.Video.VSync != -1 {
+		sdl.GLSetSwapInterval(sys.cfg.Video.VSync)
+	}
+	w.fullscreen = !w.fullscreen
+}
+
+func (w *Window) switchFullscreen() {
 	if w.fullscreen {
 		w.Window.SetFullscreen(0)
 		w.Window.SetBordered(!sys.cfg.Video.Borderless)
@@ -268,10 +283,6 @@ func (w *Window) toggleFullscreen() {
 		w.Window.SetFullscreen(uint32(sdl.WINDOW_FULLSCREEN_DESKTOP))
 		sdl.ShowCursor(sdl.DISABLE)
 	}
-	if sys.cfg.Video.VSync != -1 {
-		sdl.GLSetSwapInterval(sys.cfg.Video.VSync)
-	}
-	w.fullscreen = !w.fullscreen
 }
 
 func convertI16toI8(val int16) (converted int8) {
@@ -362,7 +373,8 @@ func (w *Window) UpdateDebugFPS() {
 }
 
 func (w *Window) pollEvents() {
-	for event := sdl.PollEvent(); event != nil; event = sdl.PollEvent() {
+	updateControllers()
+	for event := nextWindowEvent(); event != nil; event = nextWindowEvent() {
 		switch t := event.(type) {
 		case sdl.ControllerAxisEvent:
 			// FIX: Map Instance ID (t.Which) to Array Index
@@ -383,7 +395,7 @@ func (w *Window) pollEvents() {
 				OnKeyReleased(t.Keysym.Sym, t.Keysym.Mod)
 			}
 		case sdl.WindowEvent:
-			if t.Event == sdl.WINDOWEVENT_EXPOSED {
+			if t.Event == sdl.WINDOWEVENT_EXPOSED && !windowHasOwnThread {
 				renderName := gfx.GetName()
 				if renderName == "OpenGL 3.3" {
 					gfx.EndFrame()
@@ -416,9 +428,12 @@ func (w *Window) shouldClose() bool {
 }
 
 func (w *Window) Close() {
-	if w.Window != nil {
-		w.Window.Destroy()
-		w.Window = nil
-	}
-	sdl.Quit()
+	onWindowThread(func() {
+		if w.Window != nil {
+			w.Window.Destroy()
+			w.Window = nil
+		}
+		sdl.Quit()
+		stopWindowThread()
+	})
 }
