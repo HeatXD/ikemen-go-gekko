@@ -307,9 +307,6 @@ function main() {
 	# Enable CGO.
 	export CGO_ENABLED=1
 
-	# Enable arenas (required for rollback)
-	export GOEXPERIMENT=arenas
-
 	# Decide output location:
 	# - Non-macOS: binary in top-level (.) and runtime libs in ./lib
 	# - macOS: app bundle uses bin/ later from Makefile
