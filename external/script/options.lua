@@ -1809,6 +1809,11 @@ function options.f_start()
 	if runtimeOS == 'android' then
 		excluded = {keyboard = true, gl33 = true, vk13 = true}
 	end
+	for _, itemname in ipairs({'netcode', 'rollbackport'}) do
+		if options.t_itemname[itemname] == nil then
+			excluded[itemname] = true
+		end
+	end
 	main.f_pruneMenu(options.menu, excluded)
 	main.f_prunePointers(options.t_vardisplayPointers, excluded)
 	-- Menu windows
