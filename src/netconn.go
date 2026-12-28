@@ -23,6 +23,7 @@ const (
 	maxMenuDelay     = 15
 	networkPolls     = 4
 	checksumInterval = 60
+	maxSegmentFrames = 4 * 60 * 60 * 60
 	catchUpFrames    = 30
 	catchUpRedraw    = 33 * time.Millisecond
 )
@@ -123,9 +124,12 @@ func packFrames(frames []netFrame) []byte {
 }
 
 func unpackFrames(data []byte) ([]netFrame, error) {
-	raw, err := io.ReadAll(io.LimitReader(flate.NewReader(bytes.NewReader(data)), 1<<28))
+	raw, err := io.ReadAll(io.LimitReader(flate.NewReader(bytes.NewReader(data)), maxSegmentFrames*netFrameSize+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(raw) > maxSegmentFrames*netFrameSize {
+		return nil, Error("too many frames")
 	}
 	frames := make([]netFrame, 0, len(raw)/netFrameSize)
 	for ; len(raw) >= netFrameSize; raw = raw[netFrameSize:] {
@@ -411,7 +415,7 @@ func (nc *NetConnection) serveSpectators() {
 			if !ok || err != nil {
 				break
 			}
-			nc.requests = append(nc.requests, spectatorRequest{peer, message})
+			nc.request(peer, message)
 		}
 	}
 	pending := nc.requests[:0]
@@ -422,6 +426,16 @@ func (nc *NetConnection) serveSpectators() {
 		}
 	}
 	nc.requests = pending
+}
+
+func (nc *NetConnection) request(peer byte, message netMessage) {
+	for i := range nc.requests {
+		if nc.requests[i].peer == peer {
+			nc.requests[i].message = message
+			return
+		}
+	}
+	nc.requests = append(nc.requests, spectatorRequest{peer, message})
 }
 
 func (nc *NetConnection) answerSpectator(peer byte, message netMessage) bool {

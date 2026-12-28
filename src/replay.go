@@ -453,7 +453,7 @@ func (sp *spectator) Advance(frame int, inputs []byte, rollingBack, runningAhead
 }
 
 func (sp *spectator) add(frame int, inputs netFrame) {
-	if frame < len(sp.segment.frames) {
+	if frame < len(sp.segment.frames) || frame >= maxSegmentFrames {
 		return
 	}
 	sp.early[frame] = inputs
