@@ -628,7 +628,7 @@ jobs:
         if: ${{ needs.tag.outputs.releaseKind == 'nightly' || needs.tag.outputs.releaseKind == 'ci-test' }}
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.IKEMEN_TOKEN }}
+          GH_TOKEN: ${{ secrets.IKEMEN_TOKEN || github.token }}
         run: |
           set -euo pipefail
 
@@ -672,7 +672,7 @@ jobs:
         if: ${{ needs.tag.outputs.releaseKind == 'tagged' }}
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.IKEMEN_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.IKEMEN_TOKEN || github.token }}
         working-directory: notes-source
         run: |
           set -euo pipefail
@@ -691,7 +691,7 @@ jobs:
       - name: Publish release
         uses: ncipollo/release-action@v1.21.0
         with:
-          token: ${{ secrets.IKEMEN_TOKEN }}
+          token: ${{ secrets.IKEMEN_TOKEN || github.token }}
 
           artifactErrorsFailBuild: true
           artifacts: "release-assets/*"
