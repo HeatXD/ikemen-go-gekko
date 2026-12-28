@@ -3092,13 +3092,12 @@ type ResultAnnouncement struct {
 }
 
 type FightScreenRound struct {
-	snd               *Snd
-	pos               [2]int32
-	start_waittime    int32
-	round_time        int32
-	round_sndtime     int32
-	roundDisplayTimer int32
-	roundDisplayPhase int32
+	snd            *Snd
+	pos            [2]int32
+	start_waittime int32
+	round_time     int32
+	round_sndtime  int32
+	roundTimers
 	round             [9]AnimTextSnd
 	round_default     AnimTextSnd
 	round_default_top AnimLayout
@@ -3111,18 +3110,12 @@ type FightScreenRound struct {
 	round_final_bg    [32]AnimLayout
 	fight_time        int32
 	fight_sndtime     int32
-	fightDisplayTimer int32
-	fightDisplayPhase int32
 	fight             AnimTextSnd
 	fight_top         AnimLayout
 	fight_bg          [32]AnimLayout
 	ctrl_time         int32
 	ko_time           int32
 	ko_sndtime        int32
-	koDisplayTimer    int32
-	koDisplayPhase    int32
-	outroStarted      bool
-	outroFrameAcc     float32
 	dko_time          int32
 	dko_sndtime       int32
 	dko_showdraw      bool
@@ -3145,8 +3138,6 @@ type FightScreenRound struct {
 	over_time         int32
 	win_time          int32
 	win_sndtime       int32
-	winDisplayTimer   int32
-	winDisplayPhase   int32
 	win               [4]ResultAnnouncement
 	aiLose            [4]ResultAnnouncement
 	aiWin             [4]ResultAnnouncement
@@ -3155,11 +3146,10 @@ type FightScreenRound struct {
 	drawgame          AnimTextSnd
 	drawgame_top      AnimLayout
 	drawgame_bg       [32]AnimLayout
-	timerActive       bool
+	parts             []*AnimTextSnd
 	winType           [WT_NumTypes * 2]FSBgTextSnd
 	fadeIn            *Fade
 	fadeOut           *Fade
-	shutterTimer      int32
 	shutter_time      int32
 	shutter_col       uint32
 	callfight_time    int32

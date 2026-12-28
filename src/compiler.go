@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -26,14 +27,14 @@ type CharCompiler struct {
 	lines            []string
 	i                int // Line index
 	vars             map[string]uint8
-	funcs            map[string]BytecodeFunction
+	funcs            map[string]*BytecodeFunction
 	stateNo          int32
 	zssMode          bool
 	currentFile      string
 }
 
 func newCharCompiler() *CharCompiler {
-	c := &CharCompiler{funcs: make(map[string]BytecodeFunction)}
+	c := &CharCompiler{funcs: make(map[string]*BytecodeFunction)}
 	c.scmap = map[string]scFunc{
 		// Mugen state controllers
 		"afterimage":         c.afterImage,
@@ -6737,7 +6738,7 @@ func cnsStringArray(arg string) ([]string, error) {
 }
 
 // Forwards state compiling to CNS or ZSS branches as appropriate
-func (c *CharCompiler) stateCompile(states map[int32]StateBytecode,
+func (c *CharCompiler) stateCompile(states map[int32]*StateBytecode,
 	filename string, dirs []string, negoverride bool, constants map[string]float32) error {
 
 	// Determine type from extension
@@ -6783,7 +6784,7 @@ func (c *CharCompiler) stateCompile(states map[int32]StateBytecode,
 	return c.stateCompileCNS(states, filename, filetext, negoverride, constants)
 }
 
-func (c *CharCompiler) stateCompileCNS(states map[int32]StateBytecode, filename, filetext string, negoverride bool, constants map[string]float32) error {
+func (c *CharCompiler) stateCompileCNS(states map[int32]*StateBytecode, filename, filetext string, negoverride bool, constants map[string]float32) error {
 	// Reset ZSS mode
 	c.zssMode = false
 
@@ -6841,7 +6842,7 @@ func (c *CharCompiler) stateCompileCNS(states map[int32]StateBytecode, filename,
 		}
 		sbc := newStateBytecode(c.playerNo)
 		if _, ok := states[c.stateNo]; ok && c.stateNo < 0 {
-			*sbc = states[c.stateNo]
+			*sbc = *states[c.stateNo]
 		}
 		// Interpret the statedef properties
 		if err := c.stateDef(is, sbc); err != nil {
@@ -7099,7 +7100,8 @@ func (c *CharCompiler) stateCompileCNS(states map[int32]StateBytecode, filename,
 					if _, ok := sctrl.(NullStateController); !ok {
 						c.block.ctrls = append(c.block.ctrls, sctrl)
 					}
-					sbc.block.ctrls = append(sbc.block.ctrls, *c.block)
+					block := *c.block
+					sbc.block.ctrls = append(sbc.block.ctrls, &block)
 					if c.block.ignorehitpause >= -1 {
 						sbc.block.ignorehitpause = -1
 					}
@@ -7109,7 +7111,7 @@ func (c *CharCompiler) stateCompileCNS(states map[int32]StateBytecode, filename,
 
 		// Skip appending if already declared. Exception for negative states present in CommonStates and files belonging to char flagged with ikemenversion
 		if _, ok := states[c.stateNo]; !ok || (!negoverride && c.stateNo < 0) {
-			states[c.stateNo] = *sbc
+			states[c.stateNo] = sbc
 		}
 	}
 	return nil
@@ -7593,7 +7595,7 @@ func (c *CharCompiler) switchBlock(line *string, bl *StateBlock,
 		if bl != nil && sbl.ignorehitpause >= -1 {
 			bl.ignorehitpause = -1
 		}
-		bl.ctrls = append(bl.ctrls, *sbl)
+		bl.ctrls = append(bl.ctrls, sbl)
 	}
 	return nil
 }
@@ -7742,7 +7744,7 @@ func (c *CharCompiler) callFunc(line *string, root bool, ctrls *[]StateControlle
 
 	// Append the instruction
 	// Even if the function is still undefined, we append the call so it can be resolved at runtime
-	*ctrls = append(*ctrls, cf)
+	*ctrls = append(*ctrls, &cf)
 	c.scan(line)
 	return nil
 }
@@ -7840,7 +7842,7 @@ func (c *CharCompiler) stateBlock(line *string, bl *StateBlock, root bool,
 				if bl != nil && sbl.ignorehitpause >= -1 {
 					bl.ignorehitpause = -1
 				}
-				*ctrls = append(*ctrls, *sbl)
+				*ctrls = append(*ctrls, sbl)
 			}
 			continue
 		case "call":
@@ -7963,7 +7965,7 @@ func (c *CharCompiler) stateBlock(line *string, bl *StateBlock, root bool,
 	return c.wrongClosureToken()
 }
 
-func (c *CharCompiler) stateCompileZSS(states map[int32]StateBytecode, filename, filetext string, constants map[string]float32) error {
+func (c *CharCompiler) stateCompileZSS(states map[int32]*StateBytecode, filename, filetext string, constants map[string]float32) error {
 	// Enable ZSS mode
 	// TODO: There's some overlap between this flag and sys.ignoreMostErrors
 	c.zssMode = true
@@ -8032,7 +8034,7 @@ func (c *CharCompiler) stateCompileZSS(states map[int32]StateBytecode, filename,
 			}
 			sbc := newStateBytecode(c.playerNo)
 			if _, ok := states[c.stateNo]; ok && c.stateNo < 0 {
-				*sbc = states[c.stateNo]
+				*sbc = *states[c.stateNo]
 			}
 			c.vars = make(map[string]uint8)
 			if err := c.stateDef(is, sbc); err != nil {
@@ -8046,7 +8048,7 @@ func (c *CharCompiler) stateCompileZSS(states map[int32]StateBytecode, filename,
 				return errmes(err)
 			}
 			if _, ok := states[c.stateNo]; !ok || c.stateNo < 0 {
-				states[c.stateNo] = *sbc
+				states[c.stateNo] = sbc
 			}
 		case "function":
 			name := c.scan(&line)
@@ -8116,7 +8118,7 @@ func (c *CharCompiler) stateCompileZSS(states map[int32]StateBytecode, filename,
 			// Function is only actually saved if it's the first time we've seen this function name
 			// Otherwise the temp "fun" just goes out of scope and is garbage collected
 			if !duplicate {
-				c.funcs[name] = fun
+				c.funcs[name] = &fun
 			}
 		default:
 			return errmes(Error("Unrecognized section (group) name: " + c.token))
@@ -8126,9 +8128,9 @@ func (c *CharCompiler) stateCompileZSS(states map[int32]StateBytecode, filename,
 }
 
 // Compile a character definition file
-func (c *CharCompiler) Compile(pn int, def string, constants map[string]float32) (map[int32]StateBytecode, error) {
+func (c *CharCompiler) Compile(pn int, def string, constants map[string]float32) (map[int32]*StateBytecode, error) {
 	c.playerNo = pn
-	states := make(map[int32]StateBytecode)
+	states := make(map[int32]*StateBytecode)
 
 	// Load initial data from definition file
 	str, err := LoadText(def)
@@ -8375,6 +8377,7 @@ func (c *CharCompiler) Compile(pn int, def string, constants map[string]float32)
 	}
 	// Store functions in Global Info (static data), accessible to all instances
 	sys.cgi[pn].callFuncs = c.funcs
+	packBytecode(states, c.funcs)
 	return states, nil
 }
 
@@ -8387,4 +8390,70 @@ func (c *CharCompiler) charWarn() string {
 		offset = 0
 	}
 	return fmt.Sprintf("WARNING: %v's state %v in %v, line %v: ", sys.cgi[c.playerNo].name, c.stateNo, file, c.i+offset)
+}
+
+type bytecodePacker struct {
+	blocks []StateBlock
+	code   []OpCode
+}
+
+func packBytecode(states map[int32]*StateBytecode, funcs map[string]*BytecodeFunction) {
+	var p bytecodePacker
+	for _, name := range SortedKeys(funcs) {
+		p.controllers(funcs[name].ctrls)
+	}
+	numbers := make([]int, 0, len(states))
+	for no := range states {
+		numbers = append(numbers, int(no))
+	}
+	sort.Ints(numbers)
+	for _, no := range numbers {
+		p.block(&states[int32(no)].block)
+	}
+}
+
+func (p *bytecodePacker) expression(be BytecodeExp) BytecodeExp {
+	if len(be) == 0 {
+		return be
+	}
+	if len(p.code)+len(be) > cap(p.code) {
+		p.code = make([]OpCode, 0, Max(64*1024, len(be)))
+	}
+	start := len(p.code)
+	p.code = append(p.code, be...)
+	return p.code[start:len(p.code):len(p.code)]
+}
+
+func (p *bytecodePacker) moved(b *StateBlock) *StateBlock {
+	if len(p.blocks) == cap(p.blocks) {
+		p.blocks = make([]StateBlock, 0, 256)
+	}
+	p.blocks = append(p.blocks, *b)
+	result := &p.blocks[len(p.blocks)-1]
+	p.block(result)
+	return result
+}
+
+func (p *bytecodePacker) block(b *StateBlock) {
+	b.trigger = p.expression(b.trigger)
+	p.controllers(b.ctrls)
+	if b.elseBlock != nil {
+		b.elseBlock = p.moved(b.elseBlock)
+	}
+}
+
+func (p *bytecodePacker) controllers(ctrls []StateController) {
+	for i, sc := range ctrls {
+		switch sc := sc.(type) {
+		case *StateBlock:
+			ctrls[i] = p.moved(sc)
+		case *CallFunction:
+			sc.arg = p.expression(sc.arg)
+		case StateExpr:
+			ctrls[i] = StateExpr(p.expression(BytecodeExp(sc)))
+		case varAssign:
+			sc.be = p.expression(sc.be)
+			ctrls[i] = sc
+		}
+	}
 }

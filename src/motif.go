@@ -1360,6 +1360,7 @@ type Motif struct {
 	fadeIn          *Fade
 	fadeOut         *Fade
 	fadePolicy      FadeStartPolicy
+	modified        bool
 }
 
 // hasUserKey returns true if the given key exists in `section` of the INI.

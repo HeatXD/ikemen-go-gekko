@@ -5090,6 +5090,7 @@ func systemScriptInit(l *lua.LState) {
 		}
 
 		// Pass interface{} value
+		sys.motif.modified = true
 		err := sys.motif.SetValueUpdate(query, value)
 		if err == nil {
 			return 0
@@ -9479,7 +9480,7 @@ func triggerFunctions(l *lua.LState) {
 		return 1
 	})
 	luaRegister(l, "map", func(*lua.LState) int {
-		l.Push(lua.LNumber(sys.debugWC.mapArray[strings.ToLower(strArg(l, 1))]))
+		l.Push(lua.LNumber(sys.debugWC.mapArray.get(strings.ToLower(strArg(l, 1)))))
 		return 1
 	})
 	luaRegister(l, "matchNo", func(*lua.LState) int {

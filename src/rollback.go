@@ -54,6 +54,8 @@ type RollbackSystem struct {
 	session       *RollbackSession
 	netConnection *NetConnection
 	inputs        netFrame
+	motif         *Motif
+	free          []*GameState
 }
 
 type savedState struct {
@@ -72,7 +74,6 @@ type RollbackSession struct {
 	states       map[int]*savedState
 	slots        int
 	saves        bool
-	loadID       int
 	endFrame     int
 	lastFrame    int
 	inRollback   bool
@@ -126,6 +127,9 @@ func (rs *RollbackSystem) start() (err error) {
 	window := Clamp(r.config.PredictionWindow, 0, maxPredictionWindow)
 	runahead := Clamp(r.config.Runahead, 0, maxRunahead)
 	rs.session = r
+	sys.motif.modified = false
+	motif := sys.motif
+	rs.motif = &motif
 	rs.inputs = netFrame{}
 	logFile := ""
 	if r.config.GekkoLogsEnabled {
@@ -192,15 +196,7 @@ func (rs *RollbackSystem) finish() {
 	} else if r.game != nil {
 		r.game.Close()
 	}
-	for id := range r.states {
-		r.freeState(id)
-	}
-	for id := range sys.arenaLoadMap {
-		delete(sys.arenaLoadMap, id)
-	}
-	for id := range sys.loadPool.poolObjs {
-		delete(sys.loadPool.poolObjs, id)
-	}
+	rs.motif, rs.free = nil, nil
 	sys.dropStaleSounds()
 	sys.netConnection = rs.netConnection
 	rs.netConnection = nil
@@ -404,20 +400,32 @@ func (r *RollbackSession) Save(frame int) uint32 {
 		}
 		r.dropRewindStates((frame + 1) / rewindInterval)
 	}
-	id := r.stateID(frame)
-	r.freeState(id)
-	saved := &savedState{frame, sys.statePool.gameStatePool.Get().(*GameState)}
-	r.states[id] = saved
-	sys.savePool.curStateID = id
-	saved.state.SaveState(id)
+	saved := r.saveSlot(r.stateID(frame), frame)
 	if r.config.StateLogsEnabled {
-		r.log.logState("Saving", id, saved.state)
+		r.log.logState("Saving", r.stateID(frame), saved.state)
 		r.log.updateStateLogs()
 	}
 	if r.config.DesyncTest && r.replay == nil {
 		return uint32(saved.state.Checksum())
 	}
 	return liveChecksum()
+}
+
+func (r *RollbackSession) saveSlot(id, frame int) *savedState {
+	r.freeState(id)
+	saved := &savedState{frame: frame}
+	if free := sys.rollback.free; len(free) > 0 {
+		saved.state, sys.rollback.free = free[len(free)-1], free[:len(free)-1]
+	} else {
+		saved.state = NewGameState()
+	}
+	r.states[id] = saved
+	saved.state.SaveState()
+	return saved
+}
+
+func (r *RollbackSession) loadSlot(saved *savedState) {
+	saved.state.LoadState()
 }
 
 func (r *RollbackSession) dropRewindStates(block int) {
@@ -433,14 +441,7 @@ func (r *RollbackSession) Load(frame int) {
 	if saved == nil || saved.frame != frame {
 		panic(fmt.Sprintf("no saved state for frame %d", frame))
 	}
-	r.loadID ^= 1
-	if a := sys.arenaLoadMap[r.loadID]; a != nil {
-		a.Free()
-		delete(sys.arenaLoadMap, r.loadID)
-	}
-	sys.loadPool.Free(r.loadID)
-	sys.loadPool.curStateID = r.loadID
-	saved.state.LoadState(r.loadID)
+	r.loadSlot(saved)
 	r.lastFrame = frame
 	if frame < r.endFrame {
 		r.endFrame = noFrame
@@ -457,12 +458,7 @@ func (r *RollbackSession) freeState(id int) {
 	if saved == nil {
 		return
 	}
-	if a := sys.arenaSaveMap[id]; a != nil {
-		a.Free()
-		delete(sys.arenaSaveMap, id)
-	}
-	sys.savePool.Free(id)
-	sys.statePool.gameStatePool.Put(saved.state)
+	sys.rollback.free = append(sys.rollback.free, saved.state)
 	delete(r.states, id)
 }
 

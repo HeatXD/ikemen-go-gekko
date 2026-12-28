@@ -1,7 +1,6 @@
 package main
 
 import (
-	"arena"
 	"bufio"
 	"errors"
 	"fmt"
@@ -175,12 +174,7 @@ var sys = System{
 	mainThreadTask:   make(chan func(), 65536),
 	workpal:          make([]uint32, 256),
 	saveState:        NewGameState(),
-	statePool:        NewGameStatePool(),
-	savePool:         NewGameStatePool(),
-	loadPool:         NewGameStatePool(),
 	commandLists:     make([]*CommandList, 0),
-	arenaSaveMap:     make(map[int]*arena.Arena),
-	arenaLoadMap:     make(map[int]*arena.Arena),
 	debugAccel:       1, // TODO: We probably shouldn't rely on this being initialized to 1
 	charVarsBackup:   make(map[int]CharVarBackup),
 	SystemStateVars: SystemStateVars{
@@ -313,16 +307,16 @@ type System struct {
 	charVarsBackup     map[int]CharVarBackup
 	shaderRefCount     map[string]int
 
-	statePool     GameStatePool
-	commandLists  []*CommandList
-	arenaSaveMap  map[int]*arena.Arena
-	arenaLoadMap  map[int]*arena.Arena
-	savePool      GameStatePool
-	loadPool      GameStatePool
-	rollback      RollbackSystem
-	saveState     *GameState
-	saveStateFlag bool
-	loadStateFlag bool
+	commandLists    []*CommandList
+	luaChunks       map[string]*lua.LFunction
+	keyStates       keyStateCache
+	clsnProxiesUsed bool
+	loadMemory      [2]stateMemory
+	loadedState     int
+	rollback        RollbackSystem
+	saveState       *GameState
+	saveStateFlag   bool
+	loadStateFlag   bool
 
 	// Match loop variables
 	roundBackup RoundStartBackup
@@ -3024,6 +3018,22 @@ func (s *System) action() {
 	return
 }
 
+func (s *System) runLuaChunk(source string) error {
+	chunk := s.luaChunks[source]
+	if chunk == nil {
+		var err error
+		if chunk, err = s.luaLState.LoadString(source); err != nil {
+			return err
+		}
+		if s.luaChunks == nil {
+			s.luaChunks = make(map[string]*lua.LFunction)
+		}
+		s.luaChunks[source] = chunk
+	}
+	s.luaLState.Push(chunk)
+	return s.luaLState.PCall(0, lua.MultRet, nil)
+}
+
 func (s *System) uiAction() {
 	if !s.uiTick() {
 		return
@@ -3047,7 +3057,7 @@ func (s *System) uiAction() {
 	// Needs to happen after motif update or motif inputs will lag 1 frame
 	for _, key := range SortedKeys(sys.cfg.Common.Lua) {
 		for _, v := range sys.cfg.Common.Lua[key] {
-			if err := sys.luaLState.DoString(v); err != nil {
+			if err := s.runLuaChunk(v); err != nil {
 				sys.luaLState.RaiseError("Error executing Lua code: %s\n%v", v, err.Error())
 			}
 		}
@@ -4125,9 +4135,9 @@ func (s *System) runMatch() (reload bool) {
 		// Save/load state
 		// TODO: Confirm at which exact point rollback does its own save/restore and match that
 		if s.saveStateFlag {
-			s.saveState.SaveState(0)
+			s.saveState.SaveState()
 		} else if s.loadStateFlag {
-			s.saveState.LoadState(0)
+			s.saveState.LoadState()
 		}
 		s.saveStateFlag = false
 		s.loadStateFlag = false
@@ -4369,6 +4379,7 @@ func (s *System) SetupCharRoundStart() {
 				p[0].power = Clamp(p[0].power, 0, p[0].powerMax) // Because of previous partner in Turns mode
 				p[0].dialogue = []string{}
 				p[0].remapSpr = make(RemapPreset)
+				p[0].remapShared = false
 			}
 		}
 	}
@@ -4519,18 +4530,9 @@ func (bk *RoundStartBackup) Save() {
 			bkup := *c
 
 			// Deep copy maps
-			bkup.cnsvar = make(map[int32]int32, len(c.cnsvar))
-			for k, v := range c.cnsvar {
-				bkup.cnsvar[k] = v
-			}
-			bkup.cnsfvar = make(map[int32]float32, len(c.cnsfvar))
-			for k, v := range c.cnsfvar {
-				bkup.cnsfvar[k] = v
-			}
-			bkup.mapArray = make(map[string]float32, len(c.mapArray))
-			for k, v := range c.mapArray {
-				bkup.mapArray[k] = v
-			}
+			bkup.cnsvar = c.cnsvar.clone(nil)
+			bkup.cnsfvar = c.cnsfvar.clone(nil)
+			bkup.mapArray = c.mapArray.clone(nil)
 
 			// Deep copy dialogue slice
 			bkup.dialogue = append([]string{}, c.dialogue...)
@@ -4614,18 +4616,11 @@ func (bk *RoundStartBackup) Restore() {
 			// Remake the CNS variable maps
 			// Then restore only var and fvar (losing sysvar and sysfvar)
 			c.initCnsVar()
-			for k, v := range bkup.cnsvar {
-				c.cnsvar[k] = v
-			}
-			for k, v := range bkup.cnsfvar {
-				c.cnsfvar[k] = v
-			}
+			c.cnsvar = bkup.cnsvar.clone(nil)
+			c.cnsfvar = bkup.cnsfvar.clone(nil)
 
 			// Restore maps
-			c.mapArray = make(map[string]float32, len(bkup.mapArray))
-			for k, v := range bkup.mapArray {
-				c.mapArray[k] = v
-			}
+			c.mapArray = bkup.mapArray.clone(nil)
 
 			c.dialogue = append([]string{}, bkup.dialogue...)
 
@@ -4633,6 +4628,7 @@ func (bk *RoundStartBackup) Restore() {
 			for k, v := range bkup.remapSpr {
 				c.remapSpr[k] = v
 			}
+			c.remapShared = true
 		}
 	}
 
@@ -5917,8 +5913,9 @@ func (s *System) rebindCgiStateOwners(pn int) {
 	for _, k := range keys {
 		sb := s.cgi[pn].states[k]
 		if sb.playerNo != pn {
-			sb.playerNo = pn
-			s.cgi[pn].states[k] = sb
+			rebound := *sb
+			rebound.playerNo = pn
+			s.cgi[pn].states[k] = &rebound
 		}
 	}
 }
@@ -6905,9 +6902,9 @@ func (z *ZoomEffect) apply(x, y, scl float32) (dx, dy, dscl float32) {
 }
 
 type CharVarBackup struct {
-	cnsvar   map[int32]int32
-	cnsfvar  map[int32]float32
-	mapArray map[string]float32
+	cnsvar   varTable[int32]
+	cnsfvar  varTable[float32]
+	mapArray mapTable
 }
 
 func (s *System) saveCharVars(pn int) {
@@ -6917,19 +6914,9 @@ func (s *System) saveCharVars(pn int) {
 	c := s.chars[pn][0]
 
 	bk := CharVarBackup{
-		cnsvar:   make(map[int32]int32),
-		cnsfvar:  make(map[int32]float32),
-		mapArray: make(map[string]float32),
-	}
-
-	for k, v := range c.cnsvar {
-		bk.cnsvar[k] = v
-	}
-	for k, v := range c.cnsfvar {
-		bk.cnsfvar[k] = v
-	}
-	for k, v := range c.mapArray {
-		bk.mapArray[k] = v
+		cnsvar:   c.cnsvar.clone(nil),
+		cnsfvar:  c.cnsfvar.clone(nil),
+		mapArray: c.mapArray.clone(nil),
 	}
 
 	s.charVarsBackup[pn] = bk
@@ -6941,16 +6928,13 @@ func (s *System) restoreCharVars(c *Char) {
 		return
 	}
 
-	for k, v := range bk.cnsvar {
-		c.cnsvar[k] = v
+	for k, v := range bk.cnsvar.toMap() {
+		c.cnsvar.put(k, v)
 	}
-	for k, v := range bk.cnsfvar {
-		c.cnsfvar[k] = v
+	for k, v := range bk.cnsfvar.toMap() {
+		c.cnsfvar.put(k, v)
 	}
-	c.mapArray = make(map[string]float32, len(bk.mapArray))
-	for k, v := range bk.mapArray {
-		c.mapArray[k] = v
-	}
+	c.mapArray = bk.mapArray.clone(nil)
 
 	delete(s.charVarsBackup, c.playerNo)
 }

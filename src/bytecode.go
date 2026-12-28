@@ -1061,8 +1061,9 @@ const (
 )
 
 type StringPool struct {
-	List []string
-	Map  map[string]int
+	List    []string
+	Map     map[string]int
+	entries []*poolEntry
 }
 
 func NewStringPool() *StringPool {
@@ -1070,7 +1071,7 @@ func NewStringPool() *StringPool {
 }
 
 func (sp *StringPool) Clear() {
-	sp.List, sp.Map = nil, make(map[string]int)
+	sp.List, sp.Map, sp.entries = nil, make(map[string]int), nil
 }
 
 func (sp *StringPool) Add(s string) int {
@@ -1081,6 +1082,18 @@ func (sp *StringPool) Add(s string) int {
 		sp.Map[s] = i
 	}
 	return i
+}
+
+func (sp *StringPool) entry(i int32) *poolEntry {
+	if int(i) >= len(sp.entries) {
+		sp.entries = append(sp.entries, make([]*poolEntry, len(sp.List)-len(sp.entries))...)
+	}
+	e := sp.entries[i]
+	if e == nil {
+		e = &poolEntry{mapID: -1, setID: -1}
+		sp.entries[i] = e
+	}
+	return e
 }
 
 type BytecodeValue struct {
@@ -1330,6 +1343,12 @@ func (be BytecodeExp) ReadIntAt(i *int) int32 {
 func (be BytecodeExp) ReadPoolStringAt(i *int) string {
 	idx := be.ReadIntAt(i)
 	return sys.stringPool[sys.workingState.playerNo].List[idx]
+}
+
+func (be BytecodeExp) readPoolEntryAt(i *int) (string, *poolEntry) {
+	idx := be.ReadIntAt(i)
+	pool := &sys.stringPool[sys.workingState.playerNo]
+	return pool.List[idx], pool.entry(idx)
 }
 
 // Reads the expression length header at the current pointer
@@ -2196,7 +2215,7 @@ func (be BytecodeExp) run(c *Char) BytecodeValue {
 				sys.bcStack.PushB(false)
 				i += 4 // Advance cursor anyway
 			} else {
-				cmdName := be.ReadPoolStringAt(&i) // In be.run() "i" is a value
+				cmdName, entry := be.readPoolEntryAt(&i) // In be.run() "i" is a value
 				redir := c.playerNo
 				pno := c.playerNo
 				// For a Mugen character, the command position is checked in the redirecting char
@@ -2207,7 +2226,7 @@ func (be BytecodeExp) run(c *Char) BytecodeValue {
 					redir = oc.ss.sb.playerNo
 					pno = c.ss.sb.playerNo
 				}
-				cmdPos, ok := c.cmd[redir].Names[cmdName]
+				cmdPos, ok := entry.command.get(c.cmd[redir].Names, cmdName)
 				ok = ok && c.command(pno, cmdPos)
 				sys.bcStack.PushB(ok)
 			}
@@ -2433,8 +2452,16 @@ func (be BytecodeExp) run_st(c *Char, i *int) {
 		*sys.bcStack.Top() = c.sysFvarAdd(vno, val)
 	case OC_st_map:
 		val := sys.bcStack.Pop().ToF()
-		mapName := be.ReadPoolStringAt(i)
-		sys.bcStack.Push(c.mapSet(mapName, val, 0))
+		mapName, entry := be.readPoolEntryAt(i)
+		if entry.setID < 0 && mapName != "" {
+			entry.setID = mapNameID(strings.ToLower(mapName))
+		}
+		if mapName == "" {
+			sys.bcStack.Push(BytecodeUndefined())
+		} else {
+			c.mapArray.values.put(entry.setID, val)
+			sys.bcStack.PushF(val)
+		}
 	}
 }
 
@@ -2959,8 +2986,9 @@ func (be BytecodeExp) run_const(c *Char, i *int, oc *Char) {
 			sys.bcStack.PushB(false)
 		}
 	case OC_const_constants:
-		constName := be.ReadPoolStringAt(i)
-		sys.bcStack.PushF(c.gi().constants[constName])
+		constName, entry := be.readPoolEntryAt(i)
+		value, _ := entry.constant.get(c.gi().constants, constName)
+		sys.bcStack.PushF(value)
 	case OC_const_stage_constants:
 		constName := be.ReadPoolStringAt(i)
 		sys.bcStack.PushF(sys.stage.constants[constName])
@@ -3410,8 +3438,11 @@ func (be BytecodeExp) run_ex(c *Char, i *int, oc *Char) {
 	case OC_ex_localcoord_y:
 		sys.bcStack.PushI(sys.cgi[c.playerNo].localcoord[1])
 	case OC_ex_maparray:
-		mapName := be.ReadPoolStringAt(i)
-		sys.bcStack.PushF(c.mapArray[mapName])
+		mapName, entry := be.readPoolEntryAt(i)
+		if entry.mapID < 0 {
+			entry.mapID = mapNameID(mapName)
+		}
+		sys.bcStack.PushF(c.mapArray.values.get(entry.mapID))
 	case OC_ex_max:
 		v2 := sys.bcStack.Pop()
 		be.max(sys.bcStack.Top(), v2)
@@ -3565,8 +3596,8 @@ func (be BytecodeExp) run_ex(c *Char, i *int, oc *Char) {
 		if c.cmd == nil {
 			sys.bcStack.PushB(false)
 		} else {
-			cmdStr := be.ReadPoolStringAt(i)
-			cmd, ok := c.cmd[sys.workingState.playerNo].Names[cmdStr]
+			cmdStr, entry := be.readPoolEntryAt(i)
+			cmd, ok := entry.command.get(c.cmd[sys.workingState.playerNo].Names, cmdStr)
 			ok = ok && c.command(sys.workingState.playerNo, cmd)
 			sys.bcStack.PushB(ok)
 		}
@@ -4424,20 +4455,32 @@ func (be BytecodeExp) run_ex3(c *Char, i *int, oc *Char) {
 	}
 }
 
+func (be BytecodeExp) eval(c *Char) BytecodeValue {
+	if len(be) == 2 {
+		switch be[0] {
+		case OC_localvar:
+			return sys.bcVar[uint8(be[1])]
+		case OC_int8:
+			return BytecodeInt(int32(int8(be[1])))
+		}
+	}
+	return be.run(c)
+}
+
 func (be BytecodeExp) evalF(c *Char) float32 {
-	return be.run(c).ToF()
+	return be.eval(c).ToF()
 }
 
 func (be BytecodeExp) evalI(c *Char) int32 {
-	return be.run(c).ToI()
+	return be.eval(c).ToI()
 }
 
 func (be BytecodeExp) evalI64(c *Char) int64 {
-	return be.run(c).ToI64()
+	return be.eval(c).ToI64()
 }
 
 func (be BytecodeExp) evalB(c *Char) bool {
-	return be.run(c).ToB()
+	return be.eval(c).ToB()
 }
 
 // This isn't quite an evaluation yet, but the name is consistent this way
@@ -4468,7 +4511,7 @@ type BytecodeFunction struct {
 	ctrls   []StateController
 }
 
-func (bf BytecodeFunction) run(c *Char, ret []uint8) (changeState bool) {
+func (bf *BytecodeFunction) run(c *Char, ret []uint8) (changeState bool) {
 	oldv, oldvslen := sys.bcVar, len(sys.bcVarStack)
 	sys.bcVar = sys.bcVarStack.Alloc(int(bf.numVars))
 
@@ -4513,12 +4556,13 @@ type CallFunction struct {
 	arg     BytecodeExp
 	ret     []uint8
 	numArgs int32
+	target  nameCache[*BytecodeFunction]
 }
 
-func (cf CallFunction) Run(c *Char, _ []int32) (changeState bool) {
+func (cf *CallFunction) Run(c *Char, _ []int32) (changeState bool) {
 	// Check if the function exists
 	// We use the functions from whatever player owns the current working state
-	bf, ok := sys.cgi[sys.workingState.playerNo].callFuncs[cf.name]
+	bf, ok := cf.target.get(sys.cgi[sys.workingState.playerNo].callFuncs, cf.name)
 
 	// If undefined, treat as no-op and log error
 	if !ok {
@@ -4554,25 +4598,23 @@ type StateBlock struct {
 	persistentIndex     int32
 	ignorehitpause      int32
 	ctrlsIgnorehitpause bool
+	loopBlock           bool
 	trigger             BytecodeExp
 	elseBlock           *StateBlock
 	ctrls               []StateController
 	// Loop fields
-	loopBlock        bool
-	nestedInLoop     bool
-	forLoop          bool
-	forAssign        bool
-	forCtrlVar       varAssign
-	forExpression    [3]BytecodeExp
-	forBegin, forEnd int32
-	forIncrement     int32
+	nestedInLoop  bool
+	forLoop       bool
+	forAssign     bool
+	forCtrlVar    varAssign
+	forExpression [3]BytecodeExp
 }
 
 func newStateBlock() *StateBlock {
 	return &StateBlock{persistent: 1, persistentIndex: -1, ignorehitpause: -2}
 }
 
-func (b StateBlock) Run(c *Char, ps []int32) (changeState bool) {
+func (b *StateBlock) Run(c *Char, ps []int32) (changeState bool) {
 	c.currentSctrlIndex = b.persistentIndex
 	// For Mugen compatibility, if in hitpause and this SCTRL has the same index
 	// as the SCTRL that triggered a ChangeState during the hitpause
@@ -4615,13 +4657,14 @@ func (b StateBlock) Run(c *Char, ps []int32) (changeState bool) {
 	// But tricking the code like that made bytecode errors print from the wrong characters
 	sys.workingChar = c
 	if b.loopBlock {
+		var forBegin, forEnd, forIncrement int32
 		// Helper to validate loop range
 		forLoopInRange := func() bool {
-			if b.forIncrement > 0 {
-				return b.forBegin <= b.forEnd
+			if forIncrement > 0 {
+				return forBegin <= forEnd
 			}
-			if b.forIncrement < 0 {
-				return b.forBegin >= b.forEnd
+			if forIncrement < 0 {
+				return forBegin >= forEnd
 			}
 			// Increment of 0 is allowed
 			return true
@@ -4631,12 +4674,12 @@ func (b StateBlock) Run(c *Char, ps []int32) (changeState bool) {
 			if b.forAssign {
 				// Initial assign to control variable
 				b.forCtrlVar.Run(c, ps)
-				b.forBegin = sys.bcVar[b.forCtrlVar.vari].ToI()
+				forBegin = sys.bcVar[b.forCtrlVar.vari].ToI()
 			} else {
-				b.forBegin = b.forExpression[0].evalI(c)
+				forBegin = b.forExpression[0].evalI(c)
 			}
-			b.forEnd = b.forExpression[1].evalI(c)
-			b.forIncrement = b.forExpression[2].evalI(c)
+			forEnd = b.forExpression[1].evalI(c)
+			forIncrement = b.forExpression[2].evalI(c)
 			// Validate initial loop range
 			// If the starting value is already outside the valid range, do not run the loop at all
 			if !forLoopInRange() {
@@ -4658,10 +4701,8 @@ func (b StateBlock) Run(c *Char, ps []int32) (changeState bool) {
 			// Run state controllers
 			if !interrupt {
 				for _, sc := range b.ctrls {
-					switch sc.(type) {
-					case StateBlock:
-					default:
-						if !b.ctrlsIgnorehitpause && c.hitPause() {
+					if !b.ctrlsIgnorehitpause && c.hitPause() {
+						if _, ok := sc.(*StateBlock); !ok {
 							continue
 						}
 					}
@@ -4683,16 +4724,16 @@ func (b StateBlock) Run(c *Char, ps []int32) (changeState bool) {
 			if b.forLoop {
 				// Update loop variable
 				if b.forAssign {
-					b.forBegin = sys.bcVar[b.forCtrlVar.vari].ToI() + b.forIncrement
+					forBegin = sys.bcVar[b.forCtrlVar.vari].ToI() + forIncrement
 				} else {
-					b.forBegin += b.forIncrement
+					forBegin += forIncrement
 				}
 				if !forLoopInRange() {
 					interrupt = true
 				}
 				// Update control variable if loop should keep going
 				if b.forAssign && !interrupt {
-					sys.bcVar[b.forCtrlVar.vari].SetI(b.forBegin)
+					sys.bcVar[b.forCtrlVar.vari].SetI(forBegin)
 				}
 			}
 			if interrupt {
@@ -4713,10 +4754,8 @@ func (b StateBlock) Run(c *Char, ps []int32) (changeState bool) {
 			return false
 		}
 		for _, sc := range b.ctrls {
-			switch sc.(type) {
-			case StateBlock:
-			default:
-				if !b.ctrlsIgnorehitpause && c.hitPause() {
+			if !b.ctrlsIgnorehitpause && c.hitPause() {
+				if _, ok := sc.(*StateBlock); !ok {
 					continue
 				}
 			}
@@ -4734,7 +4773,7 @@ func (b StateBlock) Run(c *Char, ps []int32) (changeState bool) {
 type StateExpr BytecodeExp
 
 func (se StateExpr) Run(c *Char, _ []int32) (changeState bool) {
-	BytecodeExp(se).run(c)
+	BytecodeExp(se).eval(c)
 	return false
 }
 
@@ -4744,7 +4783,7 @@ type varAssign struct {
 }
 
 func (va varAssign) Run(c *Char, _ []int32) (changeState bool) {
-	sys.bcVar[va.vari] = va.be.run(c)
+	sys.bcVar[va.vari] = va.be.eval(c)
 	return false
 }
 
@@ -5635,6 +5674,7 @@ func (sc helper) Run(c *Char, _ []int32) bool {
 			h.name = exp[0].evalS()
 		case helper_clsnproxy:
 			h.isclsnproxy = exp[0].evalB(c)
+			sys.clsnProxiesUsed = sys.clsnProxiesUsed || h.isclsnproxy
 		case helper_postype:
 			pt = PosType(exp[0].evalI(c))
 		case helper_ownpal:
@@ -5709,9 +5749,9 @@ func (sc helper) Run(c *Char, _ []int32) bool {
 		case helper_extendsmap:
 			extmap = exp[0].evalB(c)
 			if extmap {
-				for key, value := range crun.mapArray {
-					h.mapArray[key] = value
-				}
+				crun.mapArray.each(func(key string, value float32) {
+					h.mapArray.put(key, value)
+				})
 			}
 		case helper_inheritjuggle:
 			h.inheritJuggle = exp[0].evalI(c)
@@ -5735,7 +5775,7 @@ func (sc helper) Run(c *Char, _ []int32) bool {
 			h.ownProjectile = exp[0].evalB(c)
 		case helper_map:
 			mapKey := exp[0].evalS()
-			h.mapArray[mapKey] = exp[1].evalF(c)
+			h.mapArray.put(mapKey, exp[1].evalF(c))
 		}
 		return true
 	})
@@ -7395,7 +7435,7 @@ func (sc afterImage) Run(c *Char, _ []int32) bool {
 
 	if c.stWgi().ikemenver[0] == 0 && c.stWgi().ikemenver[1] == 0 &&
 		c.stWgi().mugenver[0] == 1 && c.stWgi().mugenver[1] == 1 {
-		crun.aimg.palfx[0].invertblend = -2
+		crun.aimg.ownPalFX()[0].invertblend = -2
 	}
 	crun.aimg.time = 1
 
@@ -12536,6 +12576,7 @@ func (sc remapSprite) Run(c *Char, _ []int32) bool {
 		case remapSprite_reset:
 			if exp[0].evalB(c) {
 				crun.remapSpr = make(RemapPreset)
+				crun.remapShared = false
 			}
 		case remapSprite_preset:
 			crun.remapSpritePreset(exp[0].evalS())
@@ -12673,15 +12714,15 @@ func (sc saveFile) Run(c *Char, _ []int32) bool {
 			// Try exact match
 			// In this case, save the key even if it's not yet initialized
 			for _, key := range exactKeys {
-				m[key] = crun.mapArray[key] // Sets to 0 if key is missing
+				m[key] = crun.mapArray.get(key) // Sets to 0 if key is missing
 			}
 			// Try "include"
 			for _, substr := range includeSubstrings {
-				for existingKey, val := range crun.mapArray {
+				crun.mapArray.each(func(existingKey string, val float32) {
 					if strings.Contains(existingKey, substr) {
 						m[existingKey] = val
 					}
-				}
+				})
 			}
 			// Warn if nothing saved
 			if len(m) == 0 {
@@ -12690,12 +12731,12 @@ func (sc saveFile) Run(c *Char, _ []int32) bool {
 			enc.Encode(m)
 		} else {
 			// Save all maps
-			enc.Encode(crun.mapArray)
+			enc.Encode(crun.mapArray.toMap())
 		}
 	case 1: // Var
-		enc.Encode(crun.cnsvar)
+		enc.Encode(crun.cnsvar.toMap())
 	case 2: // Fvar
-		enc.Encode(crun.cnsfvar)
+		enc.Encode(crun.cnsfvar.toMap())
 	}
 	return false
 }
@@ -12789,7 +12830,7 @@ func (sc loadFile) Run(c *Char, _ []int32) bool {
 			loadedCount := 0
 			for key, val := range loaded {
 				if matchesFilter(key) {
-					crun.mapArray[key] = val
+					crun.mapArray.put(key, val)
 					loadedCount++
 				}
 			}
@@ -12799,7 +12840,7 @@ func (sc loadFile) Run(c *Char, _ []int32) bool {
 			}
 		} else {
 			// Load all maps
-			crun.mapArray = loaded
+			crun.mapArray = newMapTable(loaded)
 		}
 	case 1: // Var
 		var loaded map[int32]int32
@@ -12807,14 +12848,14 @@ func (sc loadFile) Run(c *Char, _ []int32) bool {
 			sys.appendToConsole(crun.warn() + "LoadFile: cannot read var data")
 			return false
 		}
-		crun.cnsvar = loaded
+		crun.cnsvar = newVarTable(loaded)
 	case 2: // Fvar
 		var loaded map[int32]float32
 		if err := dec.Decode(&loaded); err != nil {
 			sys.appendToConsole(crun.warn() + "LoadFile: cannot read fvar data")
 			return false
 		}
-		crun.cnsfvar = loaded
+		crun.cnsfvar = newVarTable(loaded)
 	}
 	return false
 }

@@ -1,11 +1,9 @@
 package main
 
 import (
-	"arena"
 	"fmt"
 	"hash/fnv"
 	"strconv"
-	"sync"
 	"time"
 )
 
@@ -37,7 +35,8 @@ type GameState struct {
 	keyConfig      []KeyConfig
 	joystickConfig []KeyConfig
 	fightScreen    FightScreen
-	motif          Motif
+	round          roundRollbackState
+	motif          motifRollbackState
 	storyboard     Storyboard
 	cgi            [MaxPlayerNo]CharGlobalInfo
 
@@ -59,8 +58,10 @@ type GameState struct {
 	// FightScreen
 	timerCount []int32
 
-	commandLists  []*CommandList
+	commandLists  []CommandList
 	matchMusicSel []*bgMusic
+
+	memory stateMemory
 }
 
 func NewGameState() *GameState {
@@ -69,39 +70,36 @@ func NewGameState() *GameState {
 	}
 }
 
-func (gs *GameState) LoadState(stateID int) {
+func (gs *GameState) LoadState() {
 	// No state to load
 	if gs == nil || !gs.saved {
 		sys.appendToConsole(fmt.Sprintf("%v: No game state available for loading", sys.tickCount))
 		return
 	}
 
-	sys.arenaLoadMap[stateID] = arena.NewArena()
-	a := sys.arenaLoadMap[stateID]
-	gsp := &sys.loadPool
+	sys.loadedState ^= 1
+	m := &sys.loadMemory[sys.loadedState]
+	m.reset()
+	m.heapPalFX = true
 
 	sys.SystemStateVars = gs.SystemStateVars
 	sys.frameCounter = gs.frame
-	sys.matchMusicSel = arena.MakeSlice[*bgMusic](a, len(gs.matchMusicSel), len(gs.matchMusicSel))
-	copy(sys.matchMusicSel, gs.matchMusicSel)
+	sys.matchMusicSel = m.music.copyOf(gs.matchMusicSel)
 
-	gs.loadCharData(a, gsp)
-	gs.loadProjectileData(a, gsp)
-	gs.loadExplodData(a, gsp)
-	gs.loadCharTextData(a)
-	gs.loadPalFX(a)
+	gs.loadCharData(m)
+	gs.loadProjectileData(m)
+	gs.loadExplodData(m)
+	gs.loadCharTextData(m)
+	gs.loadPalFX(m)
 
-	sys.bcStack = arena.MakeSlice[BytecodeValue](a, len(gs.bcStack), len(gs.bcStack))
-	copy(sys.bcStack, gs.bcStack)
-	sys.bcVarStack = arena.MakeSlice[BytecodeValue](a, len(gs.bcVarStack), len(gs.bcVarStack))
-	copy(sys.bcVarStack, gs.bcVarStack)
-	sys.bcVar = arena.MakeSlice[BytecodeValue](a, len(gs.bcVar), len(gs.bcVar))
-	copy(sys.bcVar, gs.bcVar)
+	sys.bcStack = m.values.copyOf(gs.bcStack)
+	sys.bcVarStack = m.values.copyOf(gs.bcVarStack)
+	sys.bcVar = m.values.copyOf(gs.bcVar)
 
 	// Load the full stage only when character code can mutate its definition.
 	// Otherwise restore the small gameplay-visible runtime subset.
 	if gs.stage != nil {
-		sys.stageList, sys.stage = cloneStageList(a, gsp, gs.stageList, gs.stage)
+		sys.stageList, sys.stage = cloneStageList(gs.stageList, gs.stage)
 	} else {
 		// A speculative round transition may have switched sys.stage to a different roundXdef entry.
 		// Restore the saved stage identity before applying its lightweight runtime snapshot.
@@ -109,26 +107,21 @@ func (gs *GameState) LoadState(stateID int) {
 		gs.stageState.Load(sys.stage)
 	}
 
-	sys.workBe = arena.MakeSlice[BytecodeExp](a, len(gs.workBe), len(gs.workBe))
-	for i := 0; i < len(gs.workBe); i++ {
-		sys.workBe[i] = arena.MakeSlice[OpCode](a, len(gs.workBe[i]), len(gs.workBe[i]))
-		copy(sys.workBe[i], gs.workBe[i])
-	}
+	sys.workBe = cloneExpressions(gs.workBe, m)
 
 	//sys.accel = gs.accel
 	//sys.clsnDisplay = gs.clsnDisplay
 	//sys.debugDisplay = gs.debugDisplay
 
-	// Things that directly or indirectly get put into CGO can't go into arenas
-	sys.workpal = make([]uint32, len(gs.workpal)) //arena.MakeSlice[uint32](a, len(gs.workpal), len(gs.workpal))
-	copy(sys.workpal, gs.workpal)
+	sys.workpal = m.uint32s.copyOf(gs.workpal)
 
-	sys.fightScreen = gs.fightScreen.Clone(a)
-	sys.motif = gs.motif.Clone(a, gs.postMatchFlg)
+	sys.fightScreen = gs.fightScreen
+	gs.round.load(sys.fightScreen.round)
+	gs.motif.load(&sys.motif, m, gs.postMatchFlg)
 
 	// Storyboard: only rollback-touch it when it was actually running.
 	if gs.storyboard.active {
-		sys.storyboard = gs.storyboard.Clone(a)
+		sys.storyboard = gs.storyboard.Clone(m)
 	} else {
 		// If storyboard started after the save point, prevent it from continuing after rollback.
 		sys.storyboard.active = false
@@ -137,28 +130,31 @@ func (gs *GameState) LoadState(stateID int) {
 		sys.storyboard.dialoguePos = 0
 	}
 
-	sys.cgi = gs.cgi
+	for i := range sys.cgi {
+		if len(gs.chars[i]) > 0 {
+			sys.cgi[i] = gs.cgi[i]
+		}
+	}
 
-	sys.timerRounds = arena.MakeSlice[int32](a, len(gs.timerRounds), len(gs.timerRounds))
-	copy(sys.timerRounds, gs.timerRounds)
+	sys.timerRounds = m.int32s.copyOf(gs.timerRounds)
 
-	sys.scoreRounds = arena.MakeSlice[[2]float32](a, len(gs.scoreRounds), len(gs.scoreRounds))
-	copy(sys.scoreRounds, gs.scoreRounds)
+	sys.scoreRounds = m.floatPairs.copyOf(gs.scoreRounds)
 	gs.statsState.load(&sys.statsLog)
 
-	//sys.sel = gs.sel.Clone(a)
+	//sys.sel = gs.sel.clone(m)
 	// for i := 0; i < len(sys.stringPool); i++ {
-	// 	sys.stringPool[i] = gs.stringPool[i].Clone(a, gsp)
+	// 	sys.stringPool[i] = gs.stringPool[i].clone(m)
 	// }
 
 	sys.motif.di.active = gs.dialogueFlg
 
-	sys.timerCount = arena.MakeSlice[int32](a, len(gs.timerCount), len(gs.timerCount))
-	copy(sys.timerCount, gs.timerCount)
+	sys.timerCount = m.int32s.copyOf(gs.timerCount)
 
 	// gotta keep these pointers around because they are userdata
 	for i := 0; i < len(sys.commandLists); i++ {
-		gs.commandLists[i].CopyTo(sys.commandLists[i], a)
+		buffer := gs.commandLists[i].Buffer.clone(m)
+		gs.commandLists[i].loadTo(sys.commandLists[i])
+		sys.commandLists[i].Buffer = buffer
 	}
 
 	// Stop all sounds if they started playing after the point of the save state
@@ -173,31 +169,30 @@ func (gs *GameState) LoadState(stateID int) {
 	}
 }
 
-func (gs *GameState) SaveState(stateID int) {
-	sys.arenaSaveMap[stateID] = arena.NewArena()
-	a := sys.arenaSaveMap[stateID]
-	gsp := &sys.savePool
+func (gs *GameState) SaveState() {
+	m := &gs.memory
+	m.reset()
 
-	gs.cgi = sys.cgi
+	for i := range sys.cgi {
+		if len(sys.chars[i]) > 0 {
+			gs.cgi[i] = sys.cgi[i]
+		}
+	}
 	gs.saved = true
 	gs.frame = sys.frameCounter
 	gs.isSpeculativeFrame = sys.isSpeculativeFrame()
 	gs.SystemStateVars = sys.SystemStateVars
-	gs.matchMusicSel = arena.MakeSlice[*bgMusic](a, len(sys.matchMusicSel), len(sys.matchMusicSel))
-	copy(gs.matchMusicSel, sys.matchMusicSel)
+	gs.matchMusicSel = m.music.copyOf(sys.matchMusicSel)
 
-	gs.saveCharData(a, gsp)
-	gs.saveProjectileData(a, gsp)
-	gs.saveExplodData(a, gsp)
-	gs.saveCharTextData(a)
-	gs.savePalFX(a)
+	gs.saveCharData(m)
+	gs.saveProjectileData(m)
+	gs.saveExplodData(m)
+	gs.saveCharTextData(m)
+	gs.savePalFX(m)
 
-	gs.bcStack = arena.MakeSlice[BytecodeValue](a, len(sys.bcStack), len(sys.bcStack))
-	copy(gs.bcStack, sys.bcStack)
-	gs.bcVarStack = arena.MakeSlice[BytecodeValue](a, len(sys.bcVarStack), len(sys.bcVarStack))
-	copy(gs.bcVarStack, sys.bcVarStack)
-	gs.bcVar = arena.MakeSlice[BytecodeValue](a, len(sys.bcVar), len(sys.bcVar))
-	copy(gs.bcVar, sys.bcVar)
+	gs.bcStack = m.values.copyOf(sys.bcStack)
+	gs.bcVarStack = m.values.copyOf(sys.bcVarStack)
+	gs.bcVar = m.values.copyOf(sys.bcVar)
 
 	// A pooled GameState may still contain stage data from an older save.
 	gs.stageRef = sys.stage
@@ -208,60 +203,52 @@ func (gs *GameState) SaveState(stateID int) {
 	// Character-controlled stage mutations need the full clone.
 	if sys.rollback.session != nil {
 		if gs.stageCanMutate() || sys.cfg.Netplay.Rollback.SaveStageData {
-			gs.stageList, gs.stage = cloneStageList(a, gsp, sys.stageList, sys.stage)
+			gs.stageList, gs.stage = cloneStageList(sys.stageList, sys.stage)
 		} else {
-			gs.stageState = sys.stage.CloneRollbackState(a)
+			gs.stageState = sys.stage.saveRollbackState(m)
 		}
 	} else {
 		// Save anyway if using debug keys
-		gs.stageList, gs.stage = cloneStageList(a, gsp, sys.stageList, sys.stage)
+		gs.stageList, gs.stage = cloneStageList(sys.stageList, sys.stage)
 	}
 
-	gs.workBe = arena.MakeSlice[BytecodeExp](a, len(sys.workBe), len(sys.workBe))
-	for i := 0; i < len(sys.workBe); i++ {
-		gs.workBe[i] = arena.MakeSlice[OpCode](a, len(sys.workBe[i]), len(sys.workBe[i]))
-		copy(gs.workBe[i], sys.workBe[i])
-	}
+	gs.workBe = cloneExpressions(sys.workBe, m)
 
 	//gs.accel = sys.accel
 	//gs.clsnDisplay = sys.clsnDisplay
 	//gs.debugDisplay = sys.debugDisplay
 
-	// Things that directly or indirectly get put into CGO can't go into arenas
-	gs.workpal = make([]uint32, len(sys.workpal)) //arena.MakeSlice[uint32](a, len(sys.workpal), len(sys.workpal))
-	copy(gs.workpal, sys.workpal)
+	gs.workpal = m.uint32s.copyOf(sys.workpal)
 
-	gs.fightScreen = sys.fightScreen.Clone(a)
-	gs.motif = sys.motif.Clone(a, sys.postMatchFlg)
+	gs.fightScreen = sys.fightScreen
+	gs.round = sys.fightScreen.round.saveRollbackState(m)
+	gs.motif = sys.motif.saveRollbackState(m, sys.postMatchFlg)
 
 	// Storyboard: only rollback-save while active.
 	if sys.storyboard.active {
-		gs.storyboard = sys.storyboard.Clone(a)
+		gs.storyboard = sys.storyboard.Clone(m)
 	} else {
 		gs.storyboard = Storyboard{}
 		gs.storyboard.active = false
 	}
 
-	gs.timerRounds = arena.MakeSlice[int32](a, len(sys.timerRounds), len(sys.timerRounds))
-	copy(gs.timerRounds, sys.timerRounds)
-	gs.scoreRounds = arena.MakeSlice[[2]float32](a, len(sys.scoreRounds), len(sys.scoreRounds))
-	copy(gs.scoreRounds, sys.scoreRounds)
+	gs.timerRounds = m.int32s.copyOf(sys.timerRounds)
+	gs.scoreRounds = m.floatPairs.copyOf(sys.scoreRounds)
 	gs.statsState = sys.statsLog.saveRollbackState()
 
-	//gs.sel = sys.sel.Clone(a)
+	//gs.sel = sys.sel.clone(m)
 	// for i := 0; i < len(sys.stringPool); i++ {
-	//		gs.stringPool[i] = sys.stringPool[i].Clone(a, gsp)
+	//		gs.stringPool[i] = sys.stringPool[i].clone(m)
 	// }
 
 	gs.dialogueFlg = sys.motif.di.active
 
-	gs.timerCount = arena.MakeSlice[int32](a, len(sys.timerCount), len(sys.timerCount))
-	copy(gs.timerCount, sys.timerCount)
+	gs.timerCount = m.int32s.copyOf(sys.timerCount)
 
-	gs.commandLists = arena.MakeSlice[*CommandList](a, len(sys.commandLists), len(sys.commandLists))
-	for i := 0; i < len(sys.commandLists); i++ {
-		cl := sys.commandLists[i].Clone(a)
-		gs.commandLists[i] = &cl
+	gs.commandLists = m.commandLists.take(len(sys.commandLists))
+	for i, cl := range sys.commandLists {
+		cl.saveTo(&gs.commandLists[i], m)
+		gs.commandLists[i].Buffer = cl.Buffer.clone(m)
 	}
 
 	// Log save state
@@ -270,24 +257,29 @@ func (gs *GameState) SaveState(stateID int) {
 	}
 }
 
-func (src *CommandList) CopyTo(dst *CommandList, a *arena.Arena) {
-	clone := src.Clone(a)
-	*dst = clone
+func (gs *GameState) savePalFX(m *stateMemory) {
+	gs.allPalFX = sys.allPalFX.clone(m)
+	gs.bgPalFX = sys.bgPalFX.clone(m)
 }
 
-func (gs *GameState) savePalFX(a *arena.Arena) {
-	gs.allPalFX = sys.allPalFX.Clone(a)
-	gs.bgPalFX = sys.bgPalFX.Clone(a)
-}
-
-func (gs *GameState) saveCharData(a *arena.Arena, gsp *GameStatePool) {
+func (gs *GameState) saveCharData(m *stateMemory) {
 	for i := range sys.chars {
-		gs.charData[i] = arena.MakeSlice[Char](a, len(sys.chars[i]), len(sys.chars[i]))
-		gs.chars[i] = arena.MakeSlice[*Char](a, len(sys.chars[i]), len(sys.chars[i]))
+		gs.charData[i] = m.chars.take(len(sys.chars[i]))
+		gs.chars[i] = m.charPointers.take(len(sys.chars[i]))
 
 		for j, c := range sys.chars[i] {
-			gs.charData[i][j] = c.Clone(a, gsp)
+			saved := &gs.charData[i][j]
 			gs.chars[i][j] = c
+			c.cloneTo(saved, m)
+			if c.keyctrl[0] {
+				saved.cmd = saveCommandLists(c.cmd, m)
+			}
+			for k, other := range sys.chars[i][:j] {
+				if other.palfx == c.palfx {
+					saved.palfx = gs.charData[i][k].palfx
+					break
+				}
+			}
 		}
 	}
 
@@ -301,50 +293,60 @@ func (gs *GameState) saveCharData(a *arena.Arena, gsp *GameStatePool) {
 	}
 
 	// Clone charList
-	gs.charList = sys.charList.Clone(a, gsp)
+	gs.charList = sys.charList.clone(m)
 }
 
-func (gs *GameState) saveProjectileData(a *arena.Arena, gsp *GameStatePool) {
+func (gs *GameState) saveProjectileData(m *stateMemory) {
 	for i := range sys.projs {
-		gs.projs[i] = arena.MakeSlice[*Projectile](a, len(sys.projs[i]), len(sys.projs[i]))
+		gs.projs[i] = m.projPtrs.take(len(sys.projs[i]))
 		for j := 0; j < len(sys.projs[i]); j++ {
-			gs.projs[i][j] = sys.projs[i][j].clone(a, gsp)
+			gs.projs[i][j] = sys.projs[i][j].clone(m)
 		}
 	}
 }
 
-func (gs *GameState) saveExplodData(a *arena.Arena, gsp *GameStatePool) {
+func (gs *GameState) saveExplodData(m *stateMemory) {
 	for i := range sys.explods {
-		gs.explods[i] = arena.MakeSlice[*Explod](a, len(sys.explods[i]), len(sys.explods[i]))
+		gs.explods[i] = m.explodPtrs.take(len(sys.explods[i]))
 		for j := 0; j < len(sys.explods[i]); j++ {
-			gs.explods[i][j] = sys.explods[i][j].Clone(a, gsp)
+			gs.explods[i][j] = sys.explods[i][j].clone(m)
 		}
 	}
 }
 
-func (gs *GameState) saveCharTextData(a *arena.Arena) {
+func (gs *GameState) saveCharTextData(m *stateMemory) {
 	for i := range sys.chartexts {
-		gs.chartexts[i] = arena.MakeSlice[*TextSprite](a, len(sys.chartexts[i]), len(sys.chartexts[i]))
+		gs.chartexts[i] = m.textPtrs.take(len(sys.chartexts[i]))
 		for j := range sys.chartexts[i] {
-			gs.chartexts[i][j] = cloneTextSprite(a, sys.chartexts[i][j])
+			gs.chartexts[i][j] = sys.chartexts[i][j].clone(m)
 		}
 	}
 }
 
-func (gs *GameState) loadPalFX(a *arena.Arena) {
-	sys.allPalFX = gs.allPalFX.Clone(a)
-	sys.bgPalFX = gs.bgPalFX.Clone(a)
+func (gs *GameState) loadPalFX(m *stateMemory) {
+	sys.allPalFX = gs.allPalFX.clone(m)
+	sys.bgPalFX = gs.bgPalFX.clone(m)
 }
 
-func (gs *GameState) loadCharData(a *arena.Arena, gsp *GameStatePool) {
+func (gs *GameState) loadCharData(m *stateMemory) {
 	for i := 0; i < len(sys.chars); i++ {
-		sys.chars[i] = arena.MakeSlice[*Char](a, len(gs.chars[i]), len(gs.chars[i]))
+		sys.chars[i] = m.charPointers.take(len(gs.chars[i]))
 		copy(sys.chars[i], gs.chars[i])
 	}
 
 	for i := 0; i < len(sys.chars); i++ {
 		for j := 0; j < len(sys.chars[i]); j++ {
-			*sys.chars[i][j] = gs.charData[i][j].Clone(a, gsp)
+			c, saved := sys.chars[i][j], &gs.charData[i][j]
+			saved.cloneTo(c, m)
+			if c.keyctrl[0] {
+				c.cmd = loadCommandLists(saved.cmd, m)
+			}
+			for k := range gs.charData[i][:j] {
+				if gs.charData[i][k].palfx == saved.palfx {
+					c.palfx = sys.chars[i][k].palfx
+					break
+				}
+			}
 		}
 	}
 
@@ -363,32 +365,32 @@ func (gs *GameState) loadCharData(a *arena.Arena, gsp *GameStatePool) {
 		sys.debugWC = c
 	}
 
-	sys.charList = gs.charList.Clone(a, gsp)
+	sys.charList = gs.charList.clone(m)
 }
 
-func (gs *GameState) loadProjectileData(a *arena.Arena, gsp *GameStatePool) {
+func (gs *GameState) loadProjectileData(m *stateMemory) {
 	for i := range gs.projs {
-		sys.projs[i] = arena.MakeSlice[*Projectile](a, len(gs.projs[i]), len(gs.projs[i]))
+		sys.projs[i] = m.projPtrs.take(len(gs.projs[i]))
 		for j := range gs.projs[i] {
-			sys.projs[i][j] = gs.projs[i][j].clone(a, gsp)
+			sys.projs[i][j] = gs.projs[i][j].clone(m)
 		}
 	}
 }
 
-func (gs *GameState) loadExplodData(a *arena.Arena, gsp *GameStatePool) {
+func (gs *GameState) loadExplodData(m *stateMemory) {
 	for i := range gs.explods {
-		sys.explods[i] = arena.MakeSlice[*Explod](a, len(gs.explods[i]), len(gs.explods[i]))
+		sys.explods[i] = m.explodPtrs.take(len(gs.explods[i]))
 		for j := 0; j < len(gs.explods[i]); j++ {
-			sys.explods[i][j] = gs.explods[i][j].Clone(a, gsp)
+			sys.explods[i][j] = gs.explods[i][j].clone(m)
 		}
 	}
 }
 
-func (gs *GameState) loadCharTextData(a *arena.Arena) {
+func (gs *GameState) loadCharTextData(m *stateMemory) {
 	for i := range gs.chartexts {
-		sys.chartexts[i] = arena.MakeSlice[*TextSprite](a, len(gs.chartexts[i]), len(gs.chartexts[i]))
+		sys.chartexts[i] = m.textPtrs.take(len(gs.chartexts[i]))
 		for j := range gs.chartexts[i] {
-			sys.chartexts[i][j] = cloneTextSprite(a, gs.chartexts[i][j])
+			sys.chartexts[i][j] = gs.chartexts[i][j].clone(m)
 		}
 	}
 }
@@ -432,7 +434,8 @@ func (gs *GameState) String() (str string) {
 		gs.roundNo, gs.intro, gs.winskipped, gs.winposetime, gs.winwaittime, gs.finishType,
 		uint32(gs.specialFlag), gs.wins, gs.effectiveLoss, gs.slowtime, gs.winTeam)
 
-	if round := gs.fightScreen.round; round != nil {
+	if gs.fightScreen.round != nil {
+		round := &gs.round
 		fadeoutActive := false
 		fadeoutRemain := int32(0)
 		if round.fadeOut != nil {
@@ -440,12 +443,12 @@ func (gs *GameState) String() (str string) {
 			fadeoutRemain = round.fadeOut.timeRemaining
 		}
 		str += fmt.Sprintf("RoundUI Round:%d/%d Fight:%d/%d KO:%d/%d Win:%d/%d TimerActive:%t OutroStarted:%t OutroFrameAcc:%v Shutter:%d FadeOutActive:%t FadeOutRemaining:%d\n",
-			round.roundDisplayPhase, round.roundDisplayTimer,
-			round.fightDisplayPhase, round.fightDisplayTimer,
-			round.koDisplayPhase, round.koDisplayTimer,
-			round.winDisplayPhase, round.winDisplayTimer,
-			round.timerActive, round.outroStarted, round.outroFrameAcc,
-			round.shutterTimer, fadeoutActive, fadeoutRemain)
+			round.timers.roundDisplayPhase, round.timers.roundDisplayTimer,
+			round.timers.fightDisplayPhase, round.timers.fightDisplayTimer,
+			round.timers.koDisplayPhase, round.timers.koDisplayTimer,
+			round.timers.winDisplayPhase, round.timers.winDisplayTimer,
+			round.timers.timerActive, round.timers.outroStarted, round.timers.outroFrameAcc,
+			round.timers.shutterTimer, fadeoutActive, fadeoutRemain)
 	}
 
 	// Add bytecode data
@@ -515,172 +518,7 @@ func (cs Char) String() string {
 		cs.ss.no, cs.ss.time, cs.animNo, // Move/Statetype would require interpreting the flags so they're not worth it
 		cs.mctime, cs.targets,
 		cs.preserve,
-		len(cs.mapArray), cs.cnsvar, cs.cnsfvar, inputBufStr) // Dumping entire map is too verbose so we'll just log how many are active
+		cs.mapArray.size(), cs.cnsvar, cs.cnsfvar, inputBufStr) // Dumping entire map is too verbose so we'll just log how many are active
 
 	return str
-}
-
-type GameStatePool struct {
-	gameStatePool           sync.Pool
-	stringIntMapPool        sync.Pool
-	hitscaleMapPool         sync.Pool
-	stringFloat32MapPool    sync.Pool
-	animationTablePool      sync.Pool
-	mapArraySlicePool       sync.Pool
-	int32CharPointerMapPool sync.Pool
-	int32int32MapPool       sync.Pool
-	int32float32MapPool     sync.Pool
-	remapPresetPool         sync.Pool
-	remapTablePool          sync.Pool
-
-	animFrameSlicePool sync.Pool
-	poolObjs           map[int][]interface{}
-	curStateID         int
-}
-
-func NewGameStatePool() GameStatePool {
-	return GameStatePool{
-		gameStatePool: sync.Pool{
-			New: func() interface{} {
-				return NewGameState()
-			},
-		},
-		stringIntMapPool: sync.Pool{
-			New: func() interface{} {
-				si := make(map[string]int)
-				return &si
-			},
-		},
-		stringFloat32MapPool: sync.Pool{
-			New: func() interface{} {
-				sf := make(map[string]float32)
-				return &sf
-			},
-		},
-		animationTablePool: sync.Pool{
-			New: func() interface{} {
-				at := AnimationTable{
-					anims: make(map[int32]*Animation),
-				}
-				return &at
-			},
-		},
-		int32CharPointerMapPool: sync.Pool{
-			New: func() interface{} {
-				ic := make(map[int32]*Char)
-				return &ic
-			},
-		},
-		animFrameSlicePool: sync.Pool{
-			New: func() interface{} {
-				af := make([]AnimFrame, 0, 8)
-				return &af
-			},
-		},
-		int32int32MapPool: sync.Pool{
-			New: func() interface{} {
-				ii := make(map[int32]int32)
-				return &ii
-			},
-		},
-		int32float32MapPool: sync.Pool{
-			New: func() interface{} {
-				if3 := make(map[int32]float32)
-				return &if3
-			},
-		},
-		remapPresetPool: sync.Pool{
-			New: func() interface{} {
-				rp := make(RemapPreset)
-				return &rp
-			},
-		},
-		remapTablePool: sync.Pool{
-			New: func() interface{} {
-				rt := make(RemapTable)
-				return &rt
-			},
-		},
-		poolObjs: make(map[int][]interface{}),
-	}
-}
-
-func (gsp *GameStatePool) Get(item interface{}) (result interface{}) {
-	stateID := gsp.curStateID
-	objs, ok := gsp.poolObjs[stateID]
-	if !ok {
-		gsp.poolObjs[stateID] = make([]interface{}, 0, 50)
-		objs = gsp.poolObjs[stateID]
-	}
-
-	// A map stores a copy of a slice header, so appending only to the local variable would leave the map entry at its old length.
-	defer func() {
-		gsp.poolObjs[stateID] = objs
-	}()
-
-	switch item.(type) {
-	case (map[string]float32):
-		objs = append(objs, gsp.stringFloat32MapPool.Get())
-		return objs[len(objs)-1]
-	case (map[string]int):
-		objs = append(objs, gsp.stringIntMapPool.Get())
-		return objs[len(objs)-1]
-	case (AnimationTable):
-		objs = append(objs, gsp.animationTablePool.Get())
-		return objs[len(objs)-1]
-	case (map[int32]*Char):
-		objs = append(objs, gsp.int32CharPointerMapPool.Get())
-		return objs[len(objs)-1]
-	case ([]AnimFrame):
-		objs = append(objs, gsp.animFrameSlicePool.Get())
-		return objs[len(objs)-1]
-	case (map[int32]int32):
-		objs = append(objs, gsp.int32int32MapPool.Get())
-		return objs[len(objs)-1]
-	case (map[int32]float32):
-		objs = append(objs, gsp.int32float32MapPool.Get())
-		return objs[len(objs)-1]
-	case (RemapPreset):
-		objs = append(objs, gsp.remapPresetPool.Get())
-		return objs[len(objs)-1]
-	case (RemapTable):
-		objs = append(objs, gsp.remapTablePool.Get())
-		return objs[len(objs)-1]
-	default:
-		return nil
-	}
-}
-
-func (gsp *GameStatePool) Put(item interface{}) {
-	switch item.(type) {
-	case (*map[string]float32):
-		gsp.stringFloat32MapPool.Put(item)
-	case (*map[string]int):
-		gsp.stringIntMapPool.Put(item)
-	case (*AnimationTable):
-		gsp.animationTablePool.Put(item)
-	case (*map[int32]*Char):
-		gsp.int32CharPointerMapPool.Put(item)
-	case (*[]AnimFrame):
-		gsp.animFrameSlicePool.Put(item)
-	case (*map[int32]int32):
-		gsp.int32int32MapPool.Put(item)
-	case (*map[int32]float32):
-		gsp.int32float32MapPool.Put(item)
-	case (*RemapPreset):
-		gsp.remapPresetPool.Put(item)
-	case (*RemapTable):
-		gsp.remapTablePool.Put(item)
-	default:
-	}
-}
-
-func (gsp *GameStatePool) Free(stateID int) {
-	objs, ok := gsp.poolObjs[stateID]
-	if ok {
-		for i := 0; i < len(objs); i++ {
-			gsp.Put(objs[i])
-		}
-	}
-	delete(gsp.poolObjs, stateID)
 }

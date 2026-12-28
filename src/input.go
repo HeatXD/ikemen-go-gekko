@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/veandco/go-sdl2/sdl"
+	"golang.org/x/exp/slices"
 )
 
 var ModAlt ModifierKey
@@ -1790,6 +1791,32 @@ func (__ *InputBuffer) LastChangeTime() int32 {
 
 // Check if any recently changed key invalidates a ">" step
 // TODO: Make this work with the new $ replacement symbol
+type keyStateCache struct {
+	buffer *InputBuffer
+	known  [4]uint32
+	values [4][32]int32
+}
+
+func (ib *InputBuffer) keyState(ck CommandStepKey) int32 {
+	cache := &sys.keyStates
+	if cache.buffer != ib || ck.key >= 32 {
+		return ib.State(ck)
+	}
+	kind := 0
+	if ck.tilde {
+		kind = 1
+	}
+	if ck.dollar {
+		kind |= 2
+	}
+	bit := uint32(1) << ck.key
+	if cache.known[kind]&bit == 0 {
+		cache.known[kind] |= bit
+		cache.values[kind][ck.key] = ib.State(ck)
+	}
+	return cache.values[kind][ck.key]
+}
+
 func (c *Command) GreaterCheckFail(i int, ibuf *InputBuffer) bool {
 	// Determine which directional groups to check
 	// Otherwise B/F presses can invalidate L/R and vice-versa
@@ -1804,7 +1831,7 @@ func (c *Command) GreaterCheckFail(i int, ibuf *InputBuffer) bool {
 	// Check each recent key to see if they belong in the step
 	checkKey := func(k CommandKey) bool {
 		// Press
-		if ibuf.State(CommandStepKey{key: k, tilde: false}) == 1 {
+		if ibuf.keyState(CommandStepKey{key: k, tilde: false}) == 1 {
 			allowed := false
 			for _, sk := range c.steps[i].keys {
 				if sk.key == k && !sk.tilde {
@@ -1818,7 +1845,7 @@ func (c *Command) GreaterCheckFail(i int, ibuf *InputBuffer) bool {
 			return false
 		}
 		// Release
-		if ibuf.State(CommandStepKey{key: k, tilde: true}) == 1 {
+		if ibuf.keyState(CommandStepKey{key: k, tilde: true}) == 1 {
 			allowed := false
 			for _, sk := range c.steps[i].keys {
 				if sk.key == k && sk.tilde {
@@ -2009,25 +2036,53 @@ func (cs CommandStep) EqualSteps(n CommandStep) bool {
 	return true
 }
 
+type commandTimers struct {
+	curtime       int32
+	curbuftime    int32
+	cursteptime   int32
+	completeframe bool
+}
+
+type commandState struct {
+	timers     []commandTimers
+	completed  []bool
+	stepTimers []int32
+	busy       []bool
+}
+
+type commandMatcher struct {
+	step   *CommandStep
+	starts []int
+	known  bool
+	match  bool
+}
+
+type commandPack struct {
+	commandState
+	commands []*Command
+	matchers []commandMatcher
+}
+
 // Command refers to each individual command from the CMD file
 type Command struct {
-	name                     string
-	steps                    []CommandStep
-	maxtime, curtime         int32
-	maxbuftime, curbuftime   int32
-	maxsteptime, cursteptime int32
-	autogreater              bool
-	buffer_hitpause          bool
-	buffer_pauseend          bool
-	buffer_shared            bool
-	completeframe            bool
-	completed                []bool
-	stepTimers               []int32
-	loopOrder                []int
+	name        string
+	steps       []CommandStep
+	maxtime     int32
+	maxbuftime  int32
+	maxsteptime int32
+	*commandTimers
+	autogreater     bool
+	buffer_hitpause bool
+	buffer_pauseend bool
+	buffer_shared   bool
+	completed       []bool
+	stepTimers      []int32
+	loopOrder       []int
+	stepIDs         []int32
 }
 
 func newCommand() *Command {
-	return &Command{maxtime: 1, maxbuftime: 1}
+	return &Command{maxtime: 1, maxbuftime: 1, commandTimers: &commandTimers{}}
 }
 
 // This is used to first compile the commands
@@ -2434,8 +2489,41 @@ func (c *Command) Clear(bufreset bool) {
 	}
 }
 
+func (c *Command) active() bool {
+	if c.curtime != 0 || c.curbuftime != 0 || c.completeframe {
+		return true
+	}
+	for _, done := range c.completed {
+		if done {
+			return true
+		}
+	}
+	return false
+}
+
+// Match current inputs to each key of the command step
+// Ikemen's parser makes /B+a mean "press a while holding B" which seems consistent
+// This does not work in Mugen. For instance "/B+a" and "/a+B" can both be completed by just holding B
+func (cs *CommandStep) matches(ibuf *InputBuffer) bool {
+	for _, k := range cs.keys {
+		t := ibuf.keyState(k)
+		keyOk := t == 1
+		if k.slash {
+			keyOk = t > 0
+		}
+		// Check if charge is defined and enough charge is stored
+		if keyOk && k.chargetime > 1 && ibuf.StateCharge(k) < k.chargetime {
+			keyOk = false
+		}
+		if keyOk == cs.orLogic {
+			return keyOk
+		}
+	}
+	return !cs.orLogic
+}
+
 // Update an individual command
-func (c *Command) Step(ibuf *InputBuffer, ai, isHelper, hpbuf, pausebuf bool, extratime int32) {
+func (c *Command) Step(pack *commandPack, ibuf *InputBuffer, ai, isHelper, hpbuf, pausebuf bool, extratime int32) {
 	// Skip hitpause buffering
 	if !c.buffer_hitpause {
 		hpbuf = false
@@ -2488,8 +2576,6 @@ func (c *Command) Step(ibuf *InputBuffer, ai, isHelper, hpbuf, pausebuf bool, ex
 			continue
 		}
 
-		var inputMatched bool
-
 		// MUGEN's internal AI can't use commands without the "/" symbol on helpers
 		if ai && isHelper {
 			hasSlash := false
@@ -2503,55 +2589,7 @@ func (c *Command) Step(ibuf *InputBuffer, ai, isHelper, hpbuf, pausebuf bool, ex
 			}
 		}
 
-		// Match current inputs to each key of the current command step
-		// Ikemen's parser makes /B+a mean "press a while holding B" which seems consistent
-		// This does not work in Mugen. For instance "/B+a" and "/a+B" can both be completed by just holding B
-		if c.steps[i].orLogic {
-			// OR logic: any key matches
-			inputMatched = false
-			for _, k := range c.steps[i].keys {
-				t := ibuf.State(k)
-				keyOk := false
-
-				if k.slash {
-					keyOk = t > 0
-				} else {
-					keyOk = t == 1
-				}
-
-				// Check if charge is defined and enough charge is stored
-				if keyOk && k.chargetime > 1 && ibuf.StateCharge(k) < k.chargetime {
-					keyOk = false
-				}
-
-				if keyOk {
-					inputMatched = true // OR logic already satisfied
-					break
-				}
-			}
-		} else {
-			// AND logic: all keys match
-			inputMatched = true
-			for _, k := range c.steps[i].keys {
-				t := ibuf.State(k)
-				keyOk := false
-
-				if k.slash {
-					keyOk = t > 0
-				} else {
-					keyOk = t == 1
-				}
-
-				if keyOk && k.chargetime > 1 && ibuf.StateCharge(k) < k.chargetime {
-					keyOk = false
-				}
-
-				if !keyOk {
-					inputMatched = false // AND logic already failed
-					break
-				}
-			}
-		}
+		inputMatched := pack.matches(c.stepIDs[i], ibuf)
 
 		// Check ">" steps
 		if c.steps[i].greater && i > 0 && len(c.steps) >= 2 && c.completed[i-1] && !c.completed[i] {
@@ -2609,6 +2647,8 @@ type CommandList struct {
 	Buffer                *InputBuffer
 	Names                 map[string]int
 	Commands              [][]Command // [name][commands]
+	state                 *commandPack
+	saved                 commandState
 	DefaultTime           int32
 	DefaultStepTime       int32
 	DefaultAutoGreater    bool
@@ -2856,6 +2896,9 @@ func (cl *CommandList) Assert(name string, time int32) bool {
 	for j := range cl.Commands[i] {
 		if cl.Commands[i][j].name == name { // Redundant, but safer
 			cl.Commands[i][j].curbuftime = time
+			if cl.state != nil {
+				cl.state.markBusy(&cl.Commands[i][j])
+			}
 			found = true
 		}
 	}
@@ -2884,21 +2927,37 @@ func (cl *CommandList) Step(ai, isHelper, hpbuf, pausebuf bool, extratime int32)
 		return
 	}
 
-	completed := make(map[string]bool)
+	cl.pack()
+	s := cl.state
 
-	for i := range cl.Commands {
-		for j := range cl.Commands[i] {
-			cl.Commands[i][j].Step(cl.Buffer, ai, isHelper, hpbuf, pausebuf, extratime)
-			if cl.Commands[i][j].completeframe {
-				cl.Commands[i][j].Clear(false)           // Clear this specific command
-				completed[cl.Commands[i][j].name] = true // Track completed names
-				cl.Commands[i][j].completeframe = false
+	for i := range s.matchers {
+		s.matchers[i].known = false
+	}
+	for id := range s.matchers {
+		if starts := s.matchers[id].starts; len(starts) > 0 && s.matches(int32(id), cl.Buffer) {
+			for _, i := range starts {
+				s.busy[i] = true
 			}
 		}
 	}
 
+	var completed []string
+	for i, busy := range s.busy {
+		if !busy {
+			continue
+		}
+		c := s.commands[i]
+		c.Step(s, cl.Buffer, ai, isHelper, hpbuf, pausebuf, extratime)
+		if c.completeframe {
+			c.Clear(false)                        // Clear this specific command
+			completed = append(completed, c.name) // Track completed names
+			c.completeframe = false
+		}
+		s.busy[i] = c.active()
+	}
+
 	// Clear duplicates of completed ones
-	for name := range completed {
+	for _, name := range completed {
 		cl.ClearName(name)
 	}
 }
@@ -2916,6 +2975,9 @@ func (cl *CommandList) BufReset() {
 
 // Used when compiling commands
 func (cl *CommandList) Add(c Command) {
+	if cl.state != nil {
+		cl.unpack()
+	}
 	i, ok := cl.Names[c.name]
 	if !ok || i < 0 || i >= len(cl.Commands) {
 		i = len(cl.Commands)
@@ -2975,6 +3037,91 @@ func (cl *CommandList) CopyList(src CommandList) {
 			cl.Commands[i][j].stepTimers = make([]int32, len(c.stepTimers))
 		}
 	}
+	cl.state = nil
+	cl.pack()
+}
+
+func (cl *CommandList) pack() {
+	if cl.state != nil {
+		return
+	}
+	commands, steps := 0, 0
+	for _, ca := range cl.Commands {
+		commands += len(ca)
+		for i := range ca {
+			steps += len(ca[i].completed)
+		}
+	}
+	cl.state = &commandPack{
+		commandState: commandState{make([]commandTimers, commands), make([]bool, steps), make([]int32, steps), make([]bool, commands)},
+		commands:     make([]*Command, 0, commands),
+	}
+	timers, completed, stepTimers := cl.state.timers, cl.state.completed, cl.state.stepTimers
+	for _, ca := range cl.Commands {
+		for i := range ca {
+			c := &ca[i]
+			n := len(c.completed)
+			timers[0] = *c.commandTimers
+			copy(completed, c.completed)
+			copy(stepTimers, c.stepTimers)
+			c.commandTimers, c.completed, c.stepTimers = &timers[0], completed[:n:n], stepTimers[:n:n]
+			timers, completed, stepTimers = timers[1:], completed[n:], stepTimers[n:]
+			cl.state.add(c)
+		}
+	}
+}
+
+func (p *commandPack) add(c *Command) {
+	index := len(p.commands)
+	p.commands = append(p.commands, c)
+	p.busy[index] = c.active()
+	c.stepIDs = make([]int32, len(c.steps))
+	for i := range c.steps {
+		c.stepIDs[i] = p.matcherFor(&c.steps[i])
+	}
+	if len(c.steps) > 0 {
+		first := &p.matchers[c.stepIDs[0]]
+		first.starts = append(first.starts, index)
+	}
+}
+
+func (p *commandPack) matcherFor(step *CommandStep) int32 {
+	for i := range p.matchers {
+		if s := p.matchers[i].step; s.orLogic == step.orLogic && slices.Equal(s.keys, step.keys) {
+			return int32(i)
+		}
+	}
+	p.matchers = append(p.matchers, commandMatcher{step: step})
+	return int32(len(p.matchers) - 1)
+}
+
+func (p *commandPack) matches(id int32, ibuf *InputBuffer) bool {
+	m := &p.matchers[id]
+	if !m.known {
+		m.known, m.match = true, m.step.matches(ibuf)
+	}
+	return m.match
+}
+
+func (p *commandPack) markBusy(c *Command) {
+	for i := range p.commands {
+		if p.commands[i] == c {
+			p.busy[i] = true
+		}
+	}
+}
+
+func (cl *CommandList) unpack() {
+	commands := make([][]Command, len(cl.Commands))
+	for i, ca := range cl.Commands {
+		commands[i] = cloneSlice(ca)
+		for j := range commands[i] {
+			c := &commands[i][j]
+			timers := *c.commandTimers
+			c.commandTimers, c.completed, c.stepTimers = &timers, cloneSlice(c.completed), cloneSlice(c.stepTimers)
+		}
+	}
+	cl.Commands, cl.state = commands, nil
 }
 
 // Checks raw controller tokens (A/B/X/Y, DP_*, LS_*, RS_*, LT/RT).

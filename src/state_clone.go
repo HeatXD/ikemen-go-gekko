@@ -1,750 +1,251 @@
 package main
 
-import (
-	"arena"
-
-	"golang.org/x/exp/maps"
-)
-
-type Copyable[T any] interface {
-	Clone() T
-}
-
-func CopySlice[T any](src, dst *[]T) {
-	*(dst) = (*dst)[:0]
-	for i := 0; i < len(*src); i++ {
-		*(dst) = append(*(dst), (*src)[i])
-	}
-}
-
-func CopyMap[T comparable, E any](src, dst *map[T]E) {
-	for k := range *src {
-		(*dst)[k] = (*src)[k]
-	}
-
-	for k := range *dst {
-		if _, ok := (*src)[k]; !ok {
-			delete(*dst, k)
-		}
-	}
-}
-
-// func Copy2DSlice[T any](src, dst *[][]T) {
-// 	if len(*dst) < len(*src) {
-// 		i := 0
-// 		for ; i < len(*dst); i++ {
-// 			CopySlice(&(*src)[i], &(*dst)[i])
-// 		}
-// 		for ; i < len(*src); i++ {
-// 			slice := PoolGet((*src)[i]).(*[]T)
-// 			*dst = append(*dst, *slice)
-// 			CopySlice(&(*src)[i], &(*dst)[i])
-// 		}
-// 	} else {
-// 		(*dst) = (*dst)[0:len(*src)]
-// 		for i := 0; i < len(*src); i++ {
-// 			CopySlice(&(*src)[i], &(*dst)[i])
-// 		}
-// 	}
-// }
-
-// func DeepCopy2DSlice[T Copyable[T]](src, dst *[][]T) {
-// 	if len(*dst) < len(*src) {
-// 		i := 0
-// 		for ; i < len(*dst); i++ {
-// 			DeepCopySlice(&(*src)[i], &(*dst)[i])
-// 		}
-// 		for ; i < len(*src); i++ {
-// 			slice := PoolGet((*src)[i]).(*[]T)
-// 			*dst = append(*dst, *slice)
-// 			DeepCopySlice(&(*src)[i], &(*dst)[i])
-// 		}
-// 	} else {
-// 		(*dst) = (*dst)[0:len(*src)]
-// 		for i := 0; i < len(*src); i++ {
-// 			DeepCopySlice(&(*src)[i], &(*dst)[i])
-// 		}
-// 	}
-// }
-
-func DeepCopySlice[T Copyable[T]](src, dst *[]T) {
-	if len(*dst) >= len(*src) {
-		*(dst) = (*dst)[0:len(*src)]
-		for i := 0; i < len(*src); i++ {
-			(*dst)[i] = (*src)[i].Clone()
-		}
-	} else {
-		i := 0
-		for ; i < len(*dst); i++ {
-			(*dst)[i] = (*src)[i].Clone()
-		}
-		for ; i < len(*src); i++ {
-			(*dst) = append(*dst, (*src)[i].Clone())
-		}
-	}
-}
-
-func (a *Animation) Clone(ar *arena.Arena, gsp *GameStatePool) (result *Animation) {
-	result = arena.New[Animation](ar)
-	*result = *a
-
-	result.frames = *gsp.Get(a.frames).(*[]AnimFrame)
-	result.frames = result.frames[:0]
-	for i := 0; i < len(a.frames); i++ {
-		result.frames = append(result.frames, *a.frames[i].Clone(ar))
-	}
-
-	result.interpolate_offset = arena.MakeSlice[int32](ar, len(a.interpolate_offset), len(a.interpolate_offset))
-	copy(result.interpolate_offset, a.interpolate_offset)
-
-	result.interpolate_scale = arena.MakeSlice[int32](ar, len(a.interpolate_scale), len(a.interpolate_scale))
-	copy(result.interpolate_scale, a.interpolate_scale)
-
-	result.interpolate_angle = arena.MakeSlice[int32](ar, len(a.interpolate_angle), len(a.interpolate_angle))
-	copy(result.interpolate_angle, a.interpolate_angle)
-
-	result.interpolate_blend = arena.MakeSlice[int32](ar, len(a.interpolate_blend), len(a.interpolate_blend))
-	copy(result.interpolate_blend, a.interpolate_blend)
-
-	return
-}
-
-// CloneState copies an animation's mutable playback state while sharing its immutable frame/interpolation data.
-func (anim *Animation) CloneState(a *arena.Arena) *Animation {
+func (anim *Animation) cloneState(m *stateMemory) *Animation {
 	if anim == nil {
 		return nil
 	}
-	result := arena.New[Animation](a)
+	result := m.animations.one()
 	*result = *anim
 	return result
 }
 
-func (af *AnimFrame) Clone(a *arena.Arena) (result *AnimFrame) {
-	result = arena.New[AnimFrame](a)
-	*result = *af
-	result.Clsn1 = arena.MakeSlice[[4]float32](a, len(af.Clsn1), len(af.Clsn1))
-	copy(result.Clsn1, af.Clsn1)
-	result.Clsn2 = arena.MakeSlice[[4]float32](a, len(af.Clsn2), len(af.Clsn2))
-	copy(result.Clsn2, af.Clsn2)
-	return
-}
-
-/*
-func (sp StringPool) Clone(a *arena.Arena, gsp *GameStatePool) (result StringPool) {
-	result = sp
-	result.List = arena.MakeSlice[string](a, len(sp.List), len(sp.List))
-	copy(result.List, sp.List)
-	result.Map = *gsp.Get(sp.Map).(*map[string]int)
-	maps.Clear(result.Map)
-
-	for k, v := range sp.Map {
-		result.Map[k] = v
-	}
-	return
-}
-*/
-
-func (b *StateBlock) Clone(a *arena.Arena) (result StateBlock) {
-	result = *b
-	result.trigger = arena.MakeSlice[OpCode](a, len(b.trigger), len(b.trigger))
-	copy(result.trigger, b.trigger)
-	if b.elseBlock != nil {
-		eb := b.elseBlock.Clone(a)
-		result.elseBlock = &eb
-	}
-
-	result.forCtrlVar.be = arena.MakeSlice[OpCode](a, len(b.forCtrlVar.be), len(b.forCtrlVar.be))
-	copy(result.forCtrlVar.be, b.forCtrlVar.be)
-
-	for i := 0; i < len(b.forExpression); i++ {
-		result.forExpression[i] = arena.MakeSlice[OpCode](a, len(b.forExpression[i]), len(b.forExpression[i]))
-		copy(result.forExpression[i], b.forExpression[i])
-	}
-
-	result.ctrls = arena.MakeSlice[StateController](a, len(b.ctrls), len(b.ctrls))
-	copy(result.ctrls, b.ctrls)
-	return result
-}
-
-func (sb *StateBytecode) Clone(a *arena.Arena) (result StateBytecode) {
-	result = *sb
-	result.stateDef = arena.MakeSlice[byte](a, len(sb.stateDef), len(sb.stateDef))
-	copy(result.stateDef, sb.stateDef)
-
-	result.ctrlsps = arena.MakeSlice[int32](a, len(sb.ctrlsps), len(sb.ctrlsps))
-	copy(result.ctrlsps, sb.ctrlsps)
-	result.block = sb.block.Clone(a)
-	return result
-}
-
-func (ghv *GetHitVar) Clone(a *arena.Arena) (result *GetHitVar) {
-	result = arena.New[GetHitVar](a)
-	*result = *ghv
-
-	// Manually copy references that shallow copy poorly, as needed
-	// Pointers, slices, maps, functions, channels etc
-	result.targetedBy = arena.MakeSlice[[2]int32](a, len(ghv.targetedBy), len(ghv.targetedBy))
-	copy(result.targetedBy, ghv.targetedBy)
-
-	return
-}
-
-func (ai *AfterImage) Clone(a *arena.Arena, gsp *GameStatePool) *AfterImage {
-	if ai == nil {
-		return nil
-	}
-
-	result := arena.New[AfterImage](a)
-	*result = *ai
-
-	// Allocate the slice backing arrays before replacing nested pointers.
-	if ai.imgs != nil {
-		result.imgs = arena.MakeSlice[SpriteData](a, len(ai.imgs), len(ai.imgs))
-		copy(result.imgs, ai.imgs)
-	}
-	if ai.palfx != nil {
-		result.palfx = arena.MakeSlice[*PalFX](a, len(ai.palfx), len(ai.palfx))
-		copy(result.palfx, ai.palfx)
-	}
-
-	// Deep copy Animations
-	for i := range ai.imgs {
-		if ai.imgs[i].anim != nil {
-			result.imgs[i].anim = ai.imgs[i].anim.Clone(a, gsp)
-		}
-	}
-
-	// Deep copy PalFX
-	for i := range ai.palfx {
-		if ai.palfx[i] != nil {
-			result.palfx[i] = ai.palfx[i].Clone(a)
-		}
-	}
-
-	return result
-}
-
-func (e *Explod) Clone(a *arena.Arena, gsp *GameStatePool) *Explod {
-	if e == nil {
-		return nil
-	}
-
-	result := &Explod{}
-	*result = *e
-
-	if e.anim != nil {
-		result.anim = e.anim.Clone(a, gsp)
-	}
-
-	if e.customShader.name != "" {
-		result.customShader = e.customShader.Clone(a, gsp)
-	}
-
-	if e.palfx != nil {
-		result.palfx = e.palfx.Clone(a)
-	}
-
-	if e.aimg != nil {
-		result.aimg = e.aimg.Clone(a, gsp)
-	}
-
-	return result
-}
-
-func (p *Projectile) clone(a *arena.Arena, gsp *GameStatePool) *Projectile {
-	if p == nil {
-		return nil
-	}
-
-	result := &Projectile{}
-	*result = *p
-
-	if p.anim != nil {
-		result.anim = p.anim.Clone(a, gsp)
-	}
-
-	if p.customShader.name != "" {
-		result.customShader = p.customShader.Clone(a, gsp)
-	}
-
-	if p.palfx != nil {
-		result.palfx = p.palfx.Clone(a)
-	}
-
-	if p.aimg != nil {
-		result.aimg = p.aimg.Clone(a, gsp)
-	}
-
-	return result
-}
-
-func (ss *StateState) Clone(a *arena.Arena) (result StateState) {
-	result = *ss
-	result.ps = arena.MakeSlice[int32](a, len(ss.ps), len(ss.ps))
-	copy(result.ps, ss.ps)
-	//for i := 0; i < len(ss.hitPauseExecutionToggleFlags); i++ {
-	//	result.hitPauseExecutionToggleFlags[i] = arena.MakeSlice[bool](a, len(ss.hitPauseExecutionToggleFlags[i]), len(ss.hitPauseExecutionToggleFlags[i]))
-	//	copy(result.hitPauseExecutionToggleFlags[i], ss.hitPauseExecutionToggleFlags[i])
-	//}
-	result.sb = ss.sb.Clone(a)
-	return result
-}
-
-func cloneRemapPreset(src RemapPreset, gsp *GameStatePool) RemapPreset {
-	if src == nil {
-		return nil
-	}
-	result := *gsp.Get(src).(*RemapPreset)
-	maps.Clear(result)
-	for group, table := range src {
-		if table == nil {
-			result[group] = nil
-			continue
-		}
-		tableCopy := *gsp.Get(table).(*RemapTable)
-		maps.Clear(tableCopy)
-		for number, remap := range table {
-			tableCopy[number] = remap
-		}
-		result[group] = tableCopy
-	}
-	return result
-}
-
-func (c *Char) Clone(a *arena.Arena, gsp *GameStatePool) (result Char) {
-	result = Char{}
-	result = *c
-
-	if c.anim != nil {
-		result.anim = c.anim.Clone(a, gsp)
-	}
-	if c.animBackup != nil {
-		result.animBackup = c.animBackup.Clone(a, gsp)
-	}
-
-	// RemapSprite mutates a nested map, and SpriteVar exposes its result to character logic.
-	// Keep each saved state isolated and make the cloned animations point at the cloned preset.
-	result.remapSpr = cloneRemapPreset(c.remapSpr, gsp)
-	if result.anim != nil {
-		result.anim.remap = result.remapSpr
-	}
-	if result.animBackup != nil {
-		result.animBackup.remap = result.remapSpr
-	}
-
-	// Since curFrame is desynced from anim's state, we must save it as well
-	if c.curFrame != nil {
-		result.curFrame = c.curFrame.Clone(a)
-	}
-
-	if c.shadowAnim != nil {
-		result.shadowAnim = c.shadowAnim.Clone(a, gsp)
-	}
-	if c.reflectAnim != nil {
-		result.reflectAnim = c.reflectAnim.Clone(a, gsp)
-	}
-	if c.customShader.name != "" {
-		result.customShader = c.customShader.Clone(a, gsp)
-	}
-	// TODO: Profiling shows this is hotter than it should be
-	// Maybe we ought to clear animation data from them when their timer expires
-	// Update: Done already but copying 60 PalFX's is still a problem
-	if c.aimg != nil {
-		result.aimg = c.aimg.Clone(a, gsp)
-	}
-
-	if c.palfx != nil {
-		result.palfx = c.palfx.Clone(a)
-	}
-
-	// Manually copy references that shallow copy poorly, as needed
-	// Pointers, slices, maps, functions, channels etc
-	result.ghv = *c.ghv.Clone(a)
-
-	result.children = arena.MakeSlice[int32](a, len(c.children), len(c.children))
-	copy(result.children, c.children)
-
-	result.targets = arena.MakeSlice[int32](a, len(c.targets), len(c.targets))
-	copy(result.targets, c.targets)
-
-	result.hitdefTargets = arena.MakeSlice[int32](a, len(c.hitdefTargets), len(c.hitdefTargets))
-	copy(result.hitdefTargets, c.hitdefTargets)
-
-	result.hitdefTargetsBuffer = arena.MakeSlice[int32](a, len(c.hitdefTargetsBuffer), len(c.hitdefTargetsBuffer))
-	copy(result.hitdefTargetsBuffer, c.hitdefTargetsBuffer)
-
-	result.enemyNearList = arena.MakeSlice[int32](a, len(c.enemyNearList), len(c.enemyNearList))
-	copy(result.enemyNearList, c.enemyNearList)
-
-	result.p2EnemyList = arena.MakeSlice[int32](a, len(c.p2EnemyList), len(c.p2EnemyList))
-	copy(result.p2EnemyList, c.p2EnemyList)
-
-	//if c.p2EnemyBackup != nil {
-	//	tmp := *c.p2EnemyBackup
-	//	result.p2EnemyBackup = &tmp
-	//}
-	// This ought to be enough
-	//result.p2EnemyBackup = c.p2EnemyBackup
-	// Converted to an ID so the shallow copy now gets it
-
-	result.inputShift = arena.MakeSlice[[2]int](a, len(c.inputShift), len(c.inputShift))
-	copy(result.inputShift, c.inputShift)
-
-	result.clsnOverrides = arena.MakeSlice[ClsnOverride](a, len(c.clsnOverrides), len(c.clsnOverrides))
-	copy(result.clsnOverrides, c.clsnOverrides)
-
-	result.clipboardText = arena.MakeSlice[string](a, len(c.clipboardText), len(c.clipboardText))
-	copy(result.clipboardText, c.clipboardText)
-
-	// Dialogue controllers append to this queue, and motif dialogue can hold round/match progression.
-	if c.dialogue != nil {
-		result.dialogue = arena.MakeSlice[string](a, len(c.dialogue), len(c.dialogue))
-		copy(result.dialogue, c.dialogue)
-	}
-
-	if c.keyctrl[0] {
-		result.cmd = arena.MakeSlice[CommandList](a, len(c.cmd), len(c.cmd))
-		for i, c := range c.cmd {
-			result.cmd[i] = c.Clone(a)
-		}
-		for i := range result.cmd {
-			result.cmd[i].Buffer = result.cmd[0].Buffer
-		}
-	}
-
-	result.ss = c.ss.Clone(a)
-
-	result.cnsvar = *gsp.Get(c.cnsvar).(*map[int32]int32)
-	maps.Clear(result.cnsvar)
-	for k, v := range c.cnsvar {
-		result.cnsvar[k] = v
-	}
-	result.cnsfvar = *gsp.Get(c.cnsfvar).(*map[int32]float32)
-	maps.Clear(result.cnsfvar)
-	for k, v := range c.cnsfvar {
-		result.cnsfvar[k] = v
-	}
-
-	result.cnssysvar = *gsp.Get(c.cnssysvar).(*map[int32]int32)
-	maps.Clear(result.cnssysvar)
-	for k, v := range c.cnssysvar {
-		result.cnssysvar[k] = v
-	}
-	result.cnssysfvar = *gsp.Get(c.cnssysfvar).(*map[int32]float32)
-	maps.Clear(result.cnssysfvar)
-	for k, v := range c.cnssysfvar {
-		result.cnssysfvar[k] = v
-	}
-
-	result.mapArray = *gsp.Get(c.mapArray).(*map[string]float32)
-	maps.Clear(result.mapArray)
-	for k, v := range c.mapArray {
-		result.mapArray[k] = v
-	}
-
-	return
-}
-
-func (cl *CharList) Clone(a *arena.Arena, gsp *GameStatePool) (result CharList) {
-	result = *cl
-
-	result.creationOrder = arena.MakeSlice[*Char](a, len(cl.creationOrder), len(cl.creationOrder))
-	copy(result.creationOrder, cl.creationOrder)
-
-	result.runOrder = arena.MakeSlice[*Char](a, len(cl.runOrder), len(cl.runOrder))
-	copy(result.runOrder, cl.runOrder)
-
-	result.idMap = *gsp.Get(cl.idMap).(*map[int32]*Char)
-	maps.Clear(result.idMap)
-	for k, v := range cl.idMap {
-		result.idMap[k] = v
-	}
-
-	return
-}
-
-func (pf *PalFX) Clone(a *arena.Arena) *PalFX {
+func (pf *PalFX) clone(m *stateMemory) *PalFX {
 	if pf == nil {
 		return nil
 	}
-	result := *pf
-
-	if pf.remap != nil {
-		result.remap = arena.MakeSlice[int](a, len(pf.remap), len(pf.remap))
-		copy(result.remap, pf.remap)
-	}
-
-	return &result
-}
-
-func (ce *CommandStep) Clone(a *arena.Arena) (result CommandStep) {
-	result = *ce
-	result.keys = arena.MakeSlice[CommandStepKey](a, len(ce.keys), len(ce.keys))
-	copy(result.keys, ce.keys)
-	return
-}
-
-func (c *Command) clone(a *arena.Arena) (result Command) {
-	result = *c
-
-	result.completed = arena.MakeSlice[bool](a, len(c.completed), len(c.completed))
-	copy(result.completed, c.completed)
-
-	result.stepTimers = arena.MakeSlice[int32](a, len(c.stepTimers), len(c.stepTimers))
-	copy(result.stepTimers, c.stepTimers)
-
-	// Maybe we don't need to save these or any other things that are only updated upon loading the char
-	/*
-		result.steps = arena.MakeSlice[CommandStep](a, len(c.steps), len(c.steps))
-		for i := 0; i < len(c.steps); i++ {
-			result.steps[i] = c.steps[i].Clone(a)
-		}
-	*/
-
-	// New input code does not use these
-	/*
-		result.held = arena.MakeSlice[bool](a, len(c.held), len(c.held))
-		copy(result.held, c.held)
-
-		result.hold = arena.MakeSlice[[]CommandKey](a, len(c.hold), len(c.hold))
-		for i := 0; i < len(c.hold); i++ {
-			result.hold[i] = arena.MakeSlice[CommandKey](a, len(c.hold[i]), len(c.hold[i]))
-			for j := 0; j < len(c.hold[i]); j++ {
-				result.hold[i][j] = c.hold[i][j]
-			}
-		}
-	*/
-
-	return
-}
-
-func (cl *CommandList) Clone(a *arena.Arena) (result CommandList) {
-	result = *cl
-
-	result.Buffer = arena.New[InputBuffer](a)
-	*result.Buffer = *cl.Buffer
-	if cl.Buffer.InputReader != nil {
-		// Preserve SOCD direction history in command snapshots.
-		result.Buffer.InputReader = arena.New[InputReader](a)
-		*result.Buffer.InputReader = *cl.Buffer.InputReader
-	}
-
-	result.Commands = arena.MakeSlice[[]Command](a, len(cl.Commands), len(cl.Commands))
-	for i := 0; i < len(cl.Commands); i++ {
-		result.Commands[i] = arena.MakeSlice[Command](a, len(cl.Commands[i]), len(cl.Commands[i]))
-		for j := 0; j < len(cl.Commands[i]); j++ {
-			result.Commands[i][j] = cl.Commands[i][j].clone(a)
-		}
-	}
-
-	return
-}
-
-type fightScreenAnimationStateCloner struct {
-	a *arena.Arena
-	// Current FightScreenRound has ~40 logic-bearing AnimTextSnd values.
-	src   [64]*Animation
-	dst   [64]*Animation
-	count int
-}
-
-func (cl *fightScreenAnimationStateCloner) clone(anim *Animation) *Animation {
-	if anim == nil {
-		return nil
-	}
-
-	for i := 0; i < cl.count; i++ {
-		if cl.src[i] == anim {
-			return cl.dst[i]
-		}
-	}
-	result := anim.CloneState(cl.a)
-	if cl.count >= len(cl.src) {
-		return result
-	}
-	cl.src[cl.count] = anim
-	cl.dst[cl.count] = result
-	cl.count++
+	result := m.newPalFX()
+	*result = *pf
 	return result
 }
 
-func (cl *fightScreenAnimationStateCloner) cloneAnimTextSnd(src AnimTextSnd) (result AnimTextSnd) {
-	result = src
-	result.animLayout.anim = cl.clone(src.animLayout.anim)
+func (cs *CustomShader) cloneAnims(m *stateMemory) {
+	if cs.name != "" {
+		cs.tex1.Anim = cs.tex1.Anim.cloneState(m)
+		cs.tex2.Anim = cs.tex2.Anim.cloneState(m)
+	}
+}
+
+func (ai *AfterImage) clone(m *stateMemory) *AfterImage {
+	if ai == nil {
+		return nil
+	}
+	ai.palfxShared = true
+	result := m.afterImages.one()
+	*result = *ai
+	result.imgs = m.sprites.copyOf(ai.imgs)
+	return result
+}
+
+func (e *Explod) clone(m *stateMemory) *Explod {
+	if e == nil {
+		return nil
+	}
+	result := m.explods.one()
+	*result = *e
+	result.anim = e.anim.cloneState(m)
+	result.customShader.cloneAnims(m)
+	result.palfx = e.palfx.clone(m)
+	result.aimg = e.aimg.clone(m)
+	return result
+}
+
+func (p *Projectile) clone(m *stateMemory) *Projectile {
+	if p == nil {
+		return nil
+	}
+	result := m.projs.one()
+	*result = *p
+	result.anim = p.anim.cloneState(m)
+	result.customShader.cloneAnims(m)
+	result.palfx = p.palfx.clone(m)
+	result.aimg = p.aimg.clone(m)
+	return result
+}
+
+func (c *Char) cloneTo(dst *Char, m *stateMemory) {
+	c.remapShared = true
+	*dst = *c
+	dst.anim = c.anim.cloneState(m)
+	dst.animBackup = c.animBackup.cloneState(m)
+	dst.shadowAnim = c.shadowAnim.cloneState(m)
+	dst.reflectAnim = c.reflectAnim.cloneState(m)
+	dst.customShader.cloneAnims(m)
+	dst.aimg = c.aimg.clone(m)
+	dst.palfx = c.palfx.clone(m)
+	dst.ghv.targetedBy = m.pairs.copyOf(c.ghv.targetedBy)
+	dst.children = m.int32s.copyOf(c.children)
+	dst.targets = m.int32s.copyOf(c.targets)
+	dst.hitdefTargets = m.int32s.copyOf(c.hitdefTargets)
+	dst.hitdefTargetsBuffer = m.int32s.copyOf(c.hitdefTargetsBuffer)
+	dst.enemyNearList = m.int32s.copyOf(c.enemyNearList)
+	dst.p2EnemyList = m.int32s.copyOf(c.p2EnemyList)
+	dst.inputShift = m.intPairs.copyOf(c.inputShift)
+	dst.clsnOverrides = m.overrides.copyOf(c.clsnOverrides)
+	dst.clipboardText = m.strings.copyOf(c.clipboardText)
+	dst.dialogue = m.strings.copyOf(c.dialogue)
+	dst.ss.ps = m.int32s.copyOf(c.ss.ps)
+	dst.ss.sb.ctrlsps = m.int32s.copyOf(c.ss.sb.ctrlsps)
+	dst.mapArray = c.mapArray.clone(&m.float32s)
+	dst.cnsvar = c.cnsvar.clone(&m.int32s)
+	dst.cnsfvar = c.cnsfvar.clone(&m.float32s)
+	dst.cnssysvar = c.cnssysvar.clone(&m.int32s)
+	dst.cnssysfvar = c.cnssysfvar.clone(&m.float32s)
+}
+
+func (cl *CharList) clone(m *stateMemory) (result CharList) {
+	cl.idMapShared = true
+	result = *cl
+	result.creationOrder = m.charPointers.copyOf(cl.creationOrder)
+	result.runOrder = m.charPointers.copyOf(cl.runOrder)
 	return
 }
 
-func (ro *FightScreenRound) Clone(a *arena.Arena) *FightScreenRound {
-	if ro == nil {
+func (ib *InputBuffer) clone(m *stateMemory) *InputBuffer {
+	if ib == nil {
 		return nil
 	}
-
-	result := arena.New[FightScreenRound](a)
-	*result = *ro
-	result.fadeIn = ro.fadeIn.Clone(a)
-	result.fadeOut = ro.fadeOut.Clone(a)
-
-	// AnimTextSnd.End reads mutable Animation playback fields to advance the round/fight/KO/win phases.
-	// Purely visual top/background animations are intentionally not rollbacked.
-	cl := fightScreenAnimationStateCloner{a: a}
-	for i := range ro.round {
-		result.round[i] = cl.cloneAnimTextSnd(ro.round[i])
+	result := m.buffers.one()
+	*result = *ib
+	if ib.InputReader != nil {
+		result.InputReader = m.readers.one()
+		*result.InputReader = *ib.InputReader
 	}
-	result.round_default = cl.cloneAnimTextSnd(ro.round_default)
-	result.round_single = cl.cloneAnimTextSnd(ro.round_single)
-	result.round_final = cl.cloneAnimTextSnd(ro.round_final)
-	result.fight = cl.cloneAnimTextSnd(ro.fight)
-	result.ko = cl.cloneAnimTextSnd(ro.ko)
-	result.dko = cl.cloneAnimTextSnd(ro.dko)
-	result.to = cl.cloneAnimTextSnd(ro.to)
-	result.drawgame = cl.cloneAnimTextSnd(ro.drawgame)
+	return result
+}
+
+func (cl *CommandList) saveTo(dst *CommandList, m *stateMemory) {
+	cl.pack()
+	*dst = *cl
+	if s := cl.state; s != nil {
+		dst.saved = commandState{m.commands.copyOf(s.timers), m.bools.copyOf(s.completed), m.int32s.copyOf(s.stepTimers), m.bools.copyOf(s.busy)}
+	}
+}
+
+func (cl *CommandList) loadTo(dst *CommandList) {
+	*dst = *cl
+	dst.saved = commandState{}
+	if s := cl.state; s != nil {
+		copy(s.timers, cl.saved.timers)
+		copy(s.completed, cl.saved.completed)
+		copy(s.stepTimers, cl.saved.stepTimers)
+		copy(s.busy, cl.saved.busy)
+	}
+}
+
+func saveCommandLists(src []CommandList, m *stateMemory) []CommandList {
+	if len(src) == 0 {
+		return src
+	}
+	dst := m.commandLists.take(len(src))
+	buffer := src[0].Buffer.clone(m)
+	for i := range src {
+		src[i].saveTo(&dst[i], m)
+		dst[i].Buffer = buffer
+	}
+	return dst
+}
+
+func loadCommandLists(src []CommandList, m *stateMemory) []CommandList {
+	if len(src) == 0 {
+		return src
+	}
+	dst := m.commandLists.take(len(src))
+	buffer := src[0].Buffer.clone(m)
+	for i := range src {
+		src[i].loadTo(&dst[i])
+		dst[i].Buffer = buffer
+	}
+	return dst
+}
+
+func cloneExpressions(src []BytecodeExp, m *stateMemory) []BytecodeExp {
+	dst := m.expressions.copyOf(src)
+	for i := range src {
+		dst[i] = m.opcodes.copyOf(src[i])
+	}
+	return dst
+}
+
+type roundTimers struct {
+	roundDisplayTimer, roundDisplayPhase int32
+	fightDisplayTimer, fightDisplayPhase int32
+	koDisplayTimer, koDisplayPhase       int32
+	winDisplayTimer, winDisplayPhase     int32
+	outroStarted                         bool
+	outroFrameAcc                        float32
+	timerActive                          bool
+	shutterTimer                         int32
+}
+
+type roundRollbackState struct {
+	timers          roundTimers
+	winTypeTimers   [WT_NumTypes * 2]int32
+	counts          []int32
+	anims           []Animation
+	fadeIn, fadeOut *Fade
+}
+
+func (ro *FightScreenRound) announcements() []*AnimTextSnd {
+	if ro.parts != nil {
+		return ro.parts
+	}
+	parts := []*AnimTextSnd{&ro.round_default, &ro.round_single, &ro.round_final, &ro.fight, &ro.ko, &ro.dko, &ro.to, &ro.drawgame}
+	for i := range ro.round {
+		parts = append(parts, &ro.round[i])
+	}
 	for i := range ro.win {
 		for side := range ro.win[i].text {
-			result.win[i].text[side] = cl.cloneAnimTextSnd(ro.win[i].text[side])
-			result.aiLose[i].text[side] = cl.cloneAnimTextSnd(ro.aiLose[i].text[side])
-			result.aiWin[i].text[side] = cl.cloneAnimTextSnd(ro.aiWin[i].text[side])
+			parts = append(parts, &ro.win[i].text[side], &ro.aiLose[i].text[side], &ro.aiWin[i].text[side])
 		}
 	}
-
-	return result
+	ro.parts = parts
+	return parts
 }
 
-func (fs *FightScreen) Clone(a *arena.Arena) (result FightScreen) {
-	result = *fs
-
-	// FightScreenRound timers/phases, timerActive, shutter, fades and selected announcement playback
-	// state affect when control starts, when the round timer runs and when a round/match can finish.
-	result.round = fs.round.Clone(a)
-
-	// Presentation-only state is intentionally shared across rollback snapshots.
-	/*
-		// WinCount
-		for i := 0; i < len(fs.winCounts); i++ {
-			if fs.winCounts[i] != nil {
-				result.winCounts[i] = arena.New[FightScreenWinCount](a)
-				*result.winCounts[i] = *fs.winCounts[i]
-			}
+func (ro *FightScreenRound) saveRollbackState(m *stateMemory) (result roundRollbackState) {
+	if ro == nil {
+		return
+	}
+	result.timers = ro.roundTimers
+	for i := range ro.winType {
+		result.winTypeTimers[i] = ro.winType[i].timer
+	}
+	parts := ro.announcements()
+	result.counts = m.int32s.take(len(parts))
+	anims := 0
+	for i, part := range parts {
+		result.counts[i] = part.cnt
+		if part.animLayout.HasAnim() {
+			anims++
 		}
-
-		// Combo widget (ComboCount itself is in SystemStateVars)
-		for i := 0; i < len(fs.combos); i++ {
-			if fs.combos[i] != nil {
-				result.combos[i] = arena.New[FightScreenCombo](a)
-				*result.combos[i] = *fs.combos[i]
-			}
+	}
+	result.anims = m.animations.take(anims)[:0]
+	for _, part := range parts {
+		if part.animLayout.HasAnim() {
+			result.anims = append(result.anims, *part.animLayout.anim)
 		}
-
-		// Score widget (scorePoints itself is in SystemStateVars)
-		for i := 0; i < len(fs.scores); i++ {
-			if fs.scores[i] != nil {
-				result.scores[i] = arena.New[FightScreenScore](a)
-				*result.scores[i] = *fs.scores[i]
-			}
-		}
-
-		//UIT
-		if fs.ti != nil {
-			result.ti = arena.New[FightScreenTime](a)
-			*result.ti = *fs.ti
-		}
-		//
-
-		// Not UIT adding anyway
-		if fs.ma != nil {
-			result.ma = arena.New[FightScreenMatch](a)
-			*result.ma = *fs.ma
-		}
-
-		for i := 0; i < len(fs.ai); i++ {
-			result.aiLevels[i] = arena.New[FightScreenAiLevel](a)
-			*result.aiLevels[i] = *fs.aiLevels[i]
-		}
-
-		if fs.tr != nil {
-			result.tr = arena.New[FightScreenTimer](a)
-			*result.tr = *fs.tr
-		}
-		//
-
-		// Order
-		for i := range result.order {
-			result.order[i] = arena.MakeSlice[int](a, len(fs.order[i]), len(fs.order[i]))
-			copy(result.order[i], fs.order[i])
-		}
-
-		// HealthBar
-		for i := range result.hb {
-			result.hb[i] = arena.MakeSlice[*HealthBar](a, len(fs.hb[i]), len(fs.hb[i]))
-			for j := 0; j < len(fs.hb[i]); j++ {
-				result.hb[i][j] = arena.New[HealthBar](a)
-				*result.hb[i][j] = *fs.hb[i][j]
-			}
-		}
-
-		// PowerBar
-		for i := range result.pb {
-			result.pb[i] = arena.MakeSlice[*PowerBar](a, len(fs.pb[i]), len(fs.pb[i]))
-			for j := 0; j < len(fs.pb[i]); j++ {
-				result.pb[i][j] = arena.New[PowerBar](a)
-				*result.pb[i][j] = *fs.pb[i][j]
-			}
-		}
-
-		// GuardBar
-		for i := range result.gb {
-			result.gb[i] = arena.MakeSlice[*GuardBar](a, len(fs.gb[i]), len(fs.gb[i]))
-			for j := 0; j < len(fs.gb[i]); j++ {
-				result.gb[i][j] = arena.New[GuardBar](a)
-				*result.gb[i][j] = *fs.gb[i][j]
-			}
-		}
-
-		// StunBar
-		for i := range result.sb {
-			result.sb[i] = arena.MakeSlice[*StunBar](a, len(fs.sb[i]), len(fs.sb[i]))
-			for j := 0; j < len(fs.sb[i]); j++ {
-				result.sb[i][j] = arena.New[StunBar](a)
-				*result.sb[i][j] = *fs.sb[i][j]
-			}
-		}
-
-		// Face
-		for i := range result.fa {
-			result.faces[i] = arena.MakeSlice[*FightScreenFace](a, len(fs.faces[i]), len(fs.faces[i]))
-			for j := 0; j < len(fs.faces[i]); j++ {
-				result.faces[i][j] = arena.New[FightScreenFace](a)
-				*result.faces[i][j] = *fs.faces[i][j]
-			}
-		}
-
-		// Name
-		for i := range result.nm {
-			result.names[i] = arena.MakeSlice[*FightScreenName](a, len(fs.names[i]), len(fs.names[i]))
-			for j := 0; j < len(fs.names[i]); j++ {
-				result.names[i][j] = arena.New[FightScreenName](a)
-				*result.names[i][j] = *fs.names[i][j]
-			}
-		}
-
-		// Action
-		for i := range result.actions {
-			if fs.actions[i] != nil {
-				result.actions[i] = arena.New[FightScreenAction](a)
-				*result.actions[i] = *fs.actions[i]
-
-				if fs.actions[i].messages != nil {
-					result.actions[i].messages = arena.MakeSlice[*FSMsg](a,
-						len(fs.actions[i].messages), len(fs.actions[i].messages))
-					for j := 0; j < len(fs.actions[i].messages); j++ {
-						result.actions[i].messages[j] = arena.New[FSMsg](a)
-						*result.actions[i].messages[j] = *fs.actions[i].messages[j]
-					}
-				}
-			}
-		}
-	*/
-
+	}
+	result.fadeIn, result.fadeOut = ro.fadeIn.Clone(), ro.fadeOut.Clone()
 	return
+}
+
+func (state *roundRollbackState) load(ro *FightScreenRound) {
+	if ro == nil {
+		return
+	}
+	ro.roundTimers = state.timers
+	for i := range ro.winType {
+		ro.winType[i].timer = state.winTypeTimers[i]
+	}
+	anims := state.anims
+	for i, part := range ro.announcements() {
+		part.cnt = state.counts[i]
+		if part.animLayout.HasAnim() {
+			*part.animLayout.anim = anims[0]
+			anims = anims[1:]
+		}
+	}
+	ro.fadeIn, ro.fadeOut = state.fadeIn.Clone(), state.fadeOut.Clone()
 }
 
 // Background fields that are either exposed through StageBGVar or affect their future values.
@@ -762,7 +263,7 @@ type stageRollbackState struct {
 	bg        []stageRollbackBgState
 }
 
-func (s *Stage) CloneRollbackState(a *arena.Arena) (result stageRollbackState) {
+func (s *Stage) saveRollbackState(m *stateMemory) (result stageRollbackState) {
 	if s == nil {
 		return
 	}
@@ -770,9 +271,10 @@ func (s *Stage) CloneRollbackState(a *arena.Arena) (result stageRollbackState) {
 	result.stageTime = s.stageTime
 	result.bga = s.bga
 	result.bgmState = s.bgmState
-	result.bg = arena.MakeSlice[stageRollbackBgState](a, len(s.bg), len(s.bg))
+	result.bg = m.stageBgs.take(len(s.bg))
 	for i, bg := range s.bg {
 		if bg == nil {
+			result.bg[i] = stageRollbackBgState{}
 			continue
 		}
 		result.bg[i] = stageRollbackBgState{
@@ -807,7 +309,7 @@ func (ss *stageRollbackState) Load(s *Stage) {
 
 // cloneStageList snapshots all loaded stage definitions as one object graph.
 // Multiple roundXdef entries may alias the same Stage, so preserve pointer identity.
-func cloneStageList(a *arena.Arena, gsp *GameStatePool, src map[int32]*Stage, active *Stage) (map[int32]*Stage, *Stage) {
+func cloneStageList(src map[int32]*Stage, active *Stage) (map[int32]*Stage, *Stage) {
 	result := make(map[int32]*Stage, len(src))
 	cloned := make(map[*Stage]*Stage, len(src)+1)
 	cloneOne := func(s *Stage) *Stage {
@@ -817,7 +319,7 @@ func cloneStageList(a *arena.Arena, gsp *GameStatePool, src map[int32]*Stage, ac
 		if c, ok := cloned[s]; ok {
 			return c
 		}
-		c := s.Clone(a, gsp)
+		c := s.Clone()
 		cloned[s] = c
 		return c
 	}
@@ -827,12 +329,12 @@ func cloneStageList(a *arena.Arena, gsp *GameStatePool, src map[int32]*Stage, ac
 	return result, cloneOne(active)
 }
 
-func (s *Stage) Clone(a *arena.Arena, gsp *GameStatePool) *Stage {
+func (s *Stage) Clone() *Stage {
 	result := &Stage{}
 	*result = *s
 
 	// Clone attached char def
-	result.attachedchardef = arena.MakeSlice[string](a, len(s.attachedchardef), len(s.attachedchardef))
+	result.attachedchardef = make([]string, len(s.attachedchardef), len(s.attachedchardef))
 	copy(result.attachedchardef, s.attachedchardef)
 
 	// Clone constants
@@ -847,7 +349,7 @@ func (s *Stage) Clone(a *arena.Arena, gsp *GameStatePool) *Stage {
 
 	// Clone backgrounds and rebuild mapping
 	bgMap := make(map[*backGround]*backGround, len(s.bg))
-	result.bg = arena.MakeSlice[*backGround](a, len(s.bg), len(s.bg))
+	result.bg = make([]*backGround, len(s.bg), len(s.bg))
 	for i, oldbg := range s.bg {
 		newbg := &backGround{}
 		*newbg = *oldbg
@@ -860,10 +362,10 @@ func (s *Stage) Clone(a *arena.Arena, gsp *GameStatePool) *Stage {
 	}
 
 	// Clone bgCtrl and point them to the cloned BG's
-	result.bgc = arena.MakeSlice[bgCtrl](a, len(s.bgc), len(s.bgc))
+	result.bgc = make([]bgCtrl, len(s.bgc), len(s.bgc))
 	for i, oldbgc := range s.bgc {
 		newbgc := oldbgc
-		newbgc.bg = arena.MakeSlice[*backGround](a, len(oldbgc.bg), len(oldbgc.bg))
+		newbgc.bg = make([]*backGround, len(oldbgc.bg), len(oldbgc.bg))
 		for j, oldbg := range oldbgc.bg {
 			newbgc.bg[j] = bgMap[oldbg]
 		}
@@ -873,7 +375,7 @@ func (s *Stage) Clone(a *arena.Arena, gsp *GameStatePool) *Stage {
 	return result
 }
 
-/*func (s Select) Clone(a *arena.Arena) (result Select) {
+/*func (s Select) Clone(m *stateMemory) (result Select) {
 	result = s
 
 	// Copy selected (mutable; slices)
@@ -883,7 +385,7 @@ func (s *Stage) Clone(a *arena.Arena, gsp *GameStatePool) *Stage {
 			continue
 		}
 		if a != nil {
-			result.selected[side] = arena.MakeSlice[[2]int](a, len(s.selected[side]), len(s.selected[side]))
+			result.selected[side] = make([][2]int, len(s.selected[side]), len(s.selected[side]))
 		} else {
 			result.selected[side] = make([][2]int, len(s.selected[side]))
 		}
@@ -909,7 +411,7 @@ func (s *Stage) Clone(a *arena.Arena, gsp *GameStatePool) *Stage {
 			}
 			var nlst []*bgMusic
 			if a != nil {
-				nlst = arena.MakeSlice[*bgMusic](a, len(lst), len(lst))
+				nlst = make([]*bgMusic, len(lst), len(lst))
 			} else {
 				nlst = make([]*bgMusic, len(lst))
 			}
@@ -927,11 +429,11 @@ func (s *Stage) Clone(a *arena.Arena, gsp *GameStatePool) *Stage {
 	return result
 }*/
 
-func cloneTextSprite(a *arena.Arena, ts *TextSprite) *TextSprite {
+func (ts *TextSprite) clone(m *stateMemory) *TextSprite {
 	if ts == nil {
 		return nil
 	}
-	dst := arena.New[TextSprite](a)
+	dst := m.texts.one()
 	*dst = *ts
 
 	// Only copy references that shallow copy poorly, as needed.
@@ -940,16 +442,16 @@ func cloneTextSprite(a *arena.Arena, ts *TextSprite) *TextSprite {
 		copy(dst.params, ts.params)
 	}
 	if ts.palfx != nil {
-		dst.palfx = ts.palfx.Clone(a)
+		dst.palfx = ts.palfx.clone(m)
 	}
 	return dst
 }
 
-func (fa *Fade) Clone(a *arena.Arena) *Fade {
+func (fa *Fade) Clone() *Fade {
 	if fa == nil {
 		return nil
 	}
-	result := arena.New[Fade](a)
+	result := &Fade{}
 	*result = *fa
 	// Avoid sharing animation state between saved states.
 	if fa.animData != nil {
@@ -959,20 +461,20 @@ func (fa *Fade) Clone(a *arena.Arena) *Fade {
 	return result
 }
 
-/*func (me *MotifMenu) Clone(a *arena.Arena) (result MotifMenu) {
+/*func (me *MotifMenu) Clone(m *stateMemory) (result MotifMenu) {
 	result = *me
 	return
 }*/
 
-/*func (ch *MotifChallenger) Clone(a *arena.Arena) (result MotifChallenger) {
+/*func (ch *MotifChallenger) Clone(m *stateMemory) (result MotifChallenger) {
 	result = *ch
 	return
 }*/
 
-func (co *MotifContinue) Clone(a *arena.Arena) (result MotifContinue) {
+func (co *MotifContinue) Clone() (result MotifContinue) {
 	result = *co
 	if co.counts != nil {
-		result.counts = arena.MakeSlice[string](a, len(co.counts), len(co.counts))
+		result.counts = make([]string, len(co.counts), len(co.counts))
 		copy(result.counts, co.counts)
 	}
 	return
@@ -987,7 +489,7 @@ func cloneDialogueToken(t DialogueToken) DialogueToken {
 	return result
 }
 
-func cloneDialogueParsedLine(a *arena.Arena, src DialogueParsedLine) (result DialogueParsedLine) {
+func cloneDialogueParsedLine(src DialogueParsedLine) (result DialogueParsedLine) {
 	result = src
 	if src.tokens != nil {
 		result.tokens = make(map[int][]DialogueToken, len(src.tokens))
@@ -995,7 +497,7 @@ func cloneDialogueParsedLine(a *arena.Arena, src DialogueParsedLine) (result Dia
 			if toks == nil {
 				continue
 			}
-			dst := arena.MakeSlice[DialogueToken](a, len(toks), len(toks))
+			dst := make([]DialogueToken, len(toks), len(toks))
 			for i := 0; i < len(toks); i++ {
 				dst[i] = cloneDialogueToken(toks[i])
 			}
@@ -1005,40 +507,40 @@ func cloneDialogueParsedLine(a *arena.Arena, src DialogueParsedLine) (result Dia
 	return
 }
 
-/*func (de *MotifDemo) Clone(a *arena.Arena) (result MotifDemo) {
+/*func (de *MotifDemo) Clone(m *stateMemory) (result MotifDemo) {
 	result = *de
 	return
 }*/
 
-func (di *MotifDialogue) Clone(a *arena.Arena) (result MotifDialogue) {
+func (di *MotifDialogue) Clone() (result MotifDialogue) {
 	result = *di
 	if di.parsed != nil {
-		result.parsed = arena.MakeSlice[DialogueParsedLine](a, len(di.parsed), len(di.parsed))
+		result.parsed = make([]DialogueParsedLine, len(di.parsed), len(di.parsed))
 		for i := 0; i < len(di.parsed); i++ {
-			result.parsed[i] = cloneDialogueParsedLine(a, di.parsed[i])
+			result.parsed[i] = cloneDialogueParsedLine(di.parsed[i])
 		}
 	}
 	return
 }
 
-/*func (vi *MotifVictory) Clone(a *arena.Arena) (result MotifVictory) {
+/*func (vi *MotifVictory) Clone(m *stateMemory) (result MotifVictory) {
 	result = *vi
 	return
 }*/
 
-func (rr *rankingRow) Clone(a *arena.Arena) (result rankingRow) {
+func (rr *rankingRow) Clone(m *stateMemory) (result rankingRow) {
 	result = *rr
 	if rr.pals != nil {
-		result.pals = arena.MakeSlice[int32](a, len(rr.pals), len(rr.pals))
+		result.pals = make([]int32, len(rr.pals), len(rr.pals))
 		copy(result.pals, rr.pals)
 	}
 	if rr.chars != nil {
-		result.chars = arena.MakeSlice[string](a, len(rr.chars), len(rr.chars))
+		result.chars = make([]string, len(rr.chars), len(rr.chars))
 		copy(result.chars, rr.chars)
 	}
 	// Per-slot anim state must not be shared between saved states.
 	if rr.bgs != nil {
-		result.bgs = arena.MakeSlice[*Anim](a, len(rr.bgs), len(rr.bgs))
+		result.bgs = make([]*Anim, len(rr.bgs), len(rr.bgs))
 		for i := 0; i < len(rr.bgs); i++ {
 			if rr.bgs[i] != nil {
 				result.bgs[i] = rr.bgs[i].Copy()
@@ -1046,7 +548,7 @@ func (rr *rankingRow) Clone(a *arena.Arena) (result rankingRow) {
 		}
 	}
 	if rr.faces != nil {
-		result.faces = arena.MakeSlice[*Anim](a, len(rr.faces), len(rr.faces))
+		result.faces = make([]*Anim, len(rr.faces), len(rr.faces))
 		for i := 0; i < len(rr.faces); i++ {
 			if rr.faces[i] != nil {
 				result.faces[i] = rr.faces[i].Copy()
@@ -1054,89 +556,101 @@ func (rr *rankingRow) Clone(a *arena.Arena) (result rankingRow) {
 		}
 	}
 	// Per-row TextSprites
-	result.rankData = cloneTextSprite(a, rr.rankData)
-	result.resultData = cloneTextSprite(a, rr.resultData)
-	result.nameData = cloneTextSprite(a, rr.nameData)
-	result.rankDataActive = cloneTextSprite(a, rr.rankDataActive)
-	result.rankDataActive2 = cloneTextSprite(a, rr.rankDataActive2)
-	result.resultDataActive = cloneTextSprite(a, rr.resultDataActive)
-	result.resultDataActive2 = cloneTextSprite(a, rr.resultDataActive2)
-	result.nameDataActive = cloneTextSprite(a, rr.nameDataActive)
-	result.nameDataActive2 = cloneTextSprite(a, rr.nameDataActive2)
+	result.rankData = rr.rankData.clone(m)
+	result.resultData = rr.resultData.clone(m)
+	result.nameData = rr.nameData.clone(m)
+	result.rankDataActive = rr.rankDataActive.clone(m)
+	result.rankDataActive2 = rr.rankDataActive2.clone(m)
+	result.resultDataActive = rr.resultDataActive.clone(m)
+	result.resultDataActive2 = rr.resultDataActive2.clone(m)
+	result.nameDataActive = rr.nameDataActive.clone(m)
+	result.nameDataActive2 = rr.nameDataActive2.clone(m)
 	return
 }
 
-func (hi *MotifHiscore) Clone(a *arena.Arena) (result MotifHiscore) {
+func (hi *MotifHiscore) Clone(m *stateMemory) (result MotifHiscore) {
 	result = *hi
 	if hi.rows != nil {
-		result.rows = arena.MakeSlice[rankingRow](a, len(hi.rows), len(hi.rows))
+		result.rows = make([]rankingRow, len(hi.rows), len(hi.rows))
 		for i := 0; i < len(hi.rows); i++ {
-			result.rows[i] = hi.rows[i].Clone(a)
+			result.rows[i] = hi.rows[i].Clone(m)
 		}
 	}
 	if hi.letters != nil {
-		result.letters = arena.MakeSlice[int](a, len(hi.letters), len(hi.letters))
+		result.letters = make([]int, len(hi.letters), len(hi.letters))
 		copy(result.letters, hi.letters)
 	}
 	return
 }
 
-func (wi *MotifWin) Clone(a *arena.Arena) (result MotifWin) {
+func (wi *MotifWin) Clone() (result MotifWin) {
 	result = *wi
 
 	if wi.keyCancel != nil {
-		result.keyCancel = arena.MakeSlice[string](a, len(wi.keyCancel), len(wi.keyCancel))
+		result.keyCancel = make([]string, len(wi.keyCancel), len(wi.keyCancel))
 		copy(result.keyCancel, wi.keyCancel)
 	}
 	for i := 0; i < 4; i++ {
 		if wi.p1States[i] != nil {
-			result.p1States[i] = arena.MakeSlice[int32](a, len(wi.p1States[i]), len(wi.p1States[i]))
+			result.p1States[i] = make([]int32, len(wi.p1States[i]), len(wi.p1States[i]))
 			copy(result.p1States[i], wi.p1States[i])
 		}
 		if wi.p2States[i] != nil {
-			result.p2States[i] = arena.MakeSlice[int32](a, len(wi.p2States[i]), len(wi.p2States[i]))
+			result.p2States[i] = make([]int32, len(wi.p2States[i]), len(wi.p2States[i]))
 			copy(result.p2States[i], wi.p2States[i])
 		}
 	}
 	return
 }
 
-func (m *Motif) Clone(a *arena.Arena, postMatch bool) (result Motif) {
-	result = *m
+type motifRollbackState struct {
+	config          *Motif
+	ch              MotifChallenger
+	co              MotifContinue
+	de              MotifDemo
+	di              MotifDialogue
+	vi              MotifVictory
+	wi              MotifWin
+	hi              MotifHiscore
+	me              MotifMenu
+	fadeIn, fadeOut *Fade
+	fadePolicy      FadeStartPolicy
+}
 
-	// Fade state
-	result.fadeIn = m.fadeIn.Clone(a)
-	result.fadeOut = m.fadeOut.Clone(a)
-
-	// Motif sub-state that contains reference types
-	// Dialogue can run during match, keep it rollback-safe.
-	//result.me = m.me.Clone(a)
-	//result.ch = m.ch.Clone(a)
-	//result.de = m.de.Clone(a)
-	result.di = m.di.Clone(a)
-
-	// Post-match-only motifs: don't waste time cloning them (and don't rollback-touch them)
-	// during a match when sys.postMatchFlg is false.
-	if postMatch {
-		result.co = m.co.Clone(a)
-		//result.vi = m.vi.Clone(a)
-		result.hi = m.hi.Clone(a)
-		result.wi = m.wi.Clone(a)
-	} else {
-		// Keep current runtime values so rollback loads during a match won't affect them.
-		result.co = m.co
-		result.vi = m.vi
-		result.hi = m.hi
-		result.wi = m.wi
+func (m *Motif) saveRollbackState(mem *stateMemory, postMatch bool) (result motifRollbackState) {
+	if m.modified || sys.rollback.motif == nil {
+		config := *m
+		result.config = &config
 	}
-
+	result.ch, result.de, result.me = m.ch, m.de, m.me
+	result.co, result.vi, result.hi, result.wi = m.co, m.vi, m.hi, m.wi
+	result.di = m.di.Clone()
+	if postMatch {
+		result.co, result.hi, result.wi = m.co.Clone(), m.hi.Clone(mem), m.wi.Clone()
+	}
+	result.fadeIn, result.fadeOut, result.fadePolicy = m.fadeIn.Clone(), m.fadeOut.Clone(), m.fadePolicy
 	return
+}
+
+func (state *motifRollbackState) load(m *Motif, mem *stateMemory, postMatch bool) {
+	if state.config != nil {
+		*m = *state.config
+	} else if m.modified {
+		*m = *sys.rollback.motif
+	}
+	m.ch, m.de, m.me = state.ch, state.de, state.me
+	m.co, m.vi, m.hi, m.wi = state.co, state.vi, state.hi, state.wi
+	m.di = state.di.Clone()
+	if postMatch {
+		m.co, m.hi, m.wi = state.co.Clone(), state.hi.Clone(mem), state.wi.Clone()
+	}
+	m.fadeIn, m.fadeOut, m.fadePolicy = state.fadeIn.Clone(), state.fadeOut.Clone(), state.fadePolicy
 }
 
 // Music tables are treated as immutable during a match; for storyboard we only need
 // to isolate map/slice headers so saved states don't alias if something rebuilds them.
 // The *bgMusic entries themselves are treated as immutable; copying pointers is enough.
-func cloneMusicMapShallow(a *arena.Arena, src Music) Music {
+func cloneMusicMapShallow(src Music) Music {
 	if src == nil {
 		return nil
 	}
@@ -1146,7 +660,7 @@ func cloneMusicMapShallow(a *arena.Arena, src Music) Music {
 			dst[k] = nil
 			continue
 		}
-		nlst := arena.MakeSlice[*bgMusic](a, len(lst), len(lst))
+		nlst := make([]*bgMusic, len(lst), len(lst))
 		copy(nlst, lst)
 		dst[k] = nlst
 	}
@@ -1158,7 +672,7 @@ func cloneMusicMapShallow(a *arena.Arena, src Music) Music {
 // - Deep-copies runtime-mutated per-layer state (Anim/Text + typewriter fields).
 // - Keeps static resources shared (IniFile/Sff/Snd/Fnt/Model/At/etc).
 // - Rebuilds derived dialogue queue so pointers point into the cloned layer maps.
-func (s *Storyboard) Clone(a *arena.Arena) (result Storyboard) {
+func (s *Storyboard) Clone(m *stateMemory) (result Storyboard) {
 	if s == nil {
 		return Storyboard{}
 	}
@@ -1168,7 +682,7 @@ func (s *Storyboard) Clone(a *arena.Arena) (result Storyboard) {
 
 	// sceneKeys is mutated/rebuilt; don't alias.
 	if s.sceneKeys != nil {
-		result.sceneKeys = arena.MakeSlice[string](a, len(s.sceneKeys), len(s.sceneKeys))
+		result.sceneKeys = make([]string, len(s.sceneKeys), len(s.sceneKeys))
 		copy(result.sceneKeys, s.sceneKeys)
 	}
 
@@ -1205,7 +719,7 @@ func (s *Storyboard) Clone(a *arena.Arena) (result Storyboard) {
 					}
 
 					// TextSprite runtime state must not be shared across saved states.
-					nlp.TextSpriteData = cloneTextSprite(a, lp.TextSpriteData)
+					nlp.TextSpriteData = lp.TextSpriteData.clone(m)
 
 					// typedLen/charDelayCounter/lineFullyRendered are plain fields copied above.
 					nsp.Layer[layerKey] = nlp
@@ -1227,7 +741,7 @@ func (s *Storyboard) Clone(a *arena.Arena) (result Storyboard) {
 			}
 
 			// Per-scene music config (treat bgMusic entries as immutable).
-			nsp.Music = cloneMusicMapShallow(a, sp.Music)
+			nsp.Music = cloneMusicMapShallow(sp.Music)
 
 			if sp.Bg.BGDef != nil {
 				nbg := &BGDef{}
@@ -1255,16 +769,5 @@ func (s *Storyboard) Clone(a *arena.Arena) (result Storyboard) {
 		}
 	}
 
-	return result
-}
-
-func (cs *CustomShader) Clone(a *arena.Arena, gsp *GameStatePool) CustomShader {
-	result := *cs
-	if cs.tex1.Anim != nil {
-		result.tex1.Anim = cs.tex1.Anim.Clone(a, gsp)
-	}
-	if cs.tex2.Anim != nil {
-		result.tex2.Anim = cs.tex2.Anim.Clone(a, gsp)
-	}
 	return result
 }

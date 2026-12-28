@@ -1307,7 +1307,8 @@ type AfterImage struct {
 	trans          TransType
 	alpha          [2]int32
 	palfx          []*PalFX
-	imgs           []SpriteData // []aimgImage
+	palfxShared    bool
+	imgs           []*SpriteData
 	imgidx         int32
 	restgap        int32
 	reccount       int32
@@ -1338,7 +1339,7 @@ func newAfterImage() *AfterImage {
 
 	// Allocate slices with maximum capacity but length 1
 	ai.palfx = make([]*PalFX, 1, MaxAimgLength)
-	ai.imgs = make([]SpriteData, 1, MaxAimgLength)
+	ai.imgs = append(make([]*SpriteData, 0, MaxAimgLength), &SpriteData{})
 
 	// Initialize PalFX
 	for i := range ai.palfx {
@@ -1360,63 +1361,76 @@ func newAfterImage() *AfterImage {
 	return ai
 }
 
+func (ai *AfterImage) ownPalFX() []*PalFX {
+	if ai.palfxShared {
+		block := make([]PalFX, len(ai.palfx))
+		own := make([]*PalFX, len(ai.palfx), cap(ai.palfx))
+		for i, pf := range ai.palfx {
+			block[i] = *pf
+			own[i] = &block[i]
+		}
+		ai.palfx, ai.palfxShared = own, false
+	}
+	return ai.palfx
+}
+
 func (ai *AfterImage) setPalColor(color int32) {
 	if len(ai.palfx) > 0 {
-		ai.palfx[0].eColor = float32(Clamp(color, 0, 256)) / 256
+		ai.ownPalFX()[0].eColor = float32(Clamp(color, 0, 256)) / 256
 	}
 }
 
 func (ai *AfterImage) setPalHueShift(huesh int32) {
 	if len(ai.palfx) > 0 {
-		ai.palfx[0].eHue = (float32(Clamp(huesh, -256, 256)) / 512)
+		ai.ownPalFX()[0].eHue = (float32(Clamp(huesh, -256, 256)) / 512)
 	}
 }
 
 func (ai *AfterImage) setPalInvertall(invertall bool) {
 	if len(ai.palfx) > 0 {
-		ai.palfx[0].eInvertall = invertall
+		ai.ownPalFX()[0].eInvertall = invertall
 	}
 }
 
 func (ai *AfterImage) setPalInvertblend(invertblend int32) {
 	if len(ai.palfx) > 0 {
-		ai.palfx[0].invertblend = invertblend
+		ai.ownPalFX()[0].invertblend = invertblend
 	}
 }
 
 func (ai *AfterImage) setPalBrightR(addr int32) {
 	if len(ai.palfx) > 0 {
-		ai.palfx[0].eAdd[0] = addr
+		ai.ownPalFX()[0].eAdd[0] = addr
 	}
 }
 
 func (ai *AfterImage) setPalBrightG(addg int32) {
 	if len(ai.palfx) > 0 {
-		ai.palfx[0].eAdd[1] = addg
+		ai.ownPalFX()[0].eAdd[1] = addg
 	}
 }
 
 func (ai *AfterImage) setPalBrightB(addb int32) {
 	if len(ai.palfx) > 0 {
-		ai.palfx[0].eAdd[2] = addb
+		ai.ownPalFX()[0].eAdd[2] = addb
 	}
 }
 
 func (ai *AfterImage) setPalContrastR(mulr int32) {
 	if len(ai.palfx) > 0 {
-		ai.palfx[0].eMul[0] = mulr
+		ai.ownPalFX()[0].eMul[0] = mulr
 	}
 }
 
 func (ai *AfterImage) setPalContrastG(mulg int32) {
 	if len(ai.palfx) > 0 {
-		ai.palfx[0].eMul[1] = mulg
+		ai.ownPalFX()[0].eMul[1] = mulg
 	}
 }
 
 func (ai *AfterImage) setPalContrastB(mulb int32) {
 	if len(ai.palfx) > 0 {
-		ai.palfx[0].eMul[2] = mulb
+		ai.ownPalFX()[0].eMul[2] = mulb
 	}
 }
 
@@ -1439,7 +1453,9 @@ func (ai *AfterImage) setup(c *Char) {
 
 	// Resize image buffer
 	if len(ai.imgs) < need {
-		ai.imgs = append(ai.imgs, make([]SpriteData, need-len(ai.imgs))...)
+		for len(ai.imgs) < need {
+			ai.imgs = append(ai.imgs, &SpriteData{})
+		}
 	} else {
 		ai.imgs = ai.imgs[:need]
 	}
@@ -1449,6 +1465,7 @@ func (ai *AfterImage) setup(c *Char) {
 	ai.imgidx = Clamp(ai.imgidx, 0, int32(len(ai.imgs))-1)
 
 	// Resize PalFX buffer
+	ai.ownPalFX()
 	if len(ai.palfx) < need {
 		base := ai.palfx[0]
 		for len(ai.palfx) < need {
@@ -1485,6 +1502,12 @@ func (ai *AfterImage) setup(c *Char) {
 	ai.needsetup = false
 }
 
+type afterImageRecord struct {
+	SpriteData
+	anim   Animation
+	sprite Sprite
+}
+
 func (ai *AfterImage) recAfterImg(sd *SpriteData, hitpause bool) {
 	if ai.time == 0 {
 		ai.reccount, ai.timegap = 0, 0
@@ -1492,21 +1515,20 @@ func (ai *AfterImage) recAfterImg(sd *SpriteData, hitpause bool) {
 	}
 
 	if ai.restgap <= 0 {
-		img := &ai.imgs[ai.imgidx]
-
-		// Start from a shallow copy
-		*img = *sd
+		record := &afterImageRecord{SpriteData: *sd}
+		img := &record.SpriteData
+		ai.imgs[ai.imgidx] = img
 
 		// Clear sync parameters so the sprite won't try to sync with the present
 		img.syncId = 0
 
 		// Deep copy the animation
 		if sd.anim != nil {
-			img.anim = &Animation{}
-			*img.anim = *sd.anim
+			record.anim = *sd.anim
+			img.anim = &record.anim
 			if sd.anim.spr != nil {
-				img.anim.spr = newSprite()
-				*img.anim.spr = *sd.anim.spr
+				record.sprite = *sd.anim.spr
+				img.anim.spr = &record.sprite
 
 				// Apply palette baking logic
 				if sd.anim.palettedata != nil {
@@ -1555,11 +1577,15 @@ func (ai *AfterImage) recAndCue(sd *SpriteData, playerNo int, rec bool, hitpause
 
 		// Retrieve history
 		ringsize := int32(len(ai.imgs))
-		img := &ai.imgs[(ai.imgidx-i+ringsize)%ringsize]
+		index := (ai.imgidx - i + ringsize) % ringsize
+		img := ai.imgs[index]
 
 		// Avoid layering the afterimage on top of the char
 		if img.priority >= sd.priority {
-			img.priority = sd.priority - 2
+			moved := *img
+			moved.priority = sd.priority - 2
+			img = &moved
+			ai.imgs[index] = img
 		}
 
 		if ai.time < 0 || (ai.timecount/ai.timegap-i) < (ai.time-2)/ai.timegap+1 {
@@ -1568,7 +1594,9 @@ func (ai *AfterImage) recAndCue(sd *SpriteData, playerNo int, rec bool, hitpause
 				continue
 			}
 
-			ai.palfx[step].remap = sd.pfx.remap
+			if old := ai.palfx[step].remap; len(old) != len(sd.pfx.remap) || len(old) > 0 && &old[0] != &sd.pfx.remap[0] {
+				ai.ownPalFX()[step].remap = sd.pfx.remap
+			}
 
 			// Prepare AfterImage sprite data
 			imgsd := *img
@@ -2047,7 +2075,8 @@ func (e *Explod) update() {
 					e.aimg.timecount = syncChar.aimg.timecount
 					e.aimg.priority = syncChar.aimg.priority
 					e.aimg.ignorehitpause = syncChar.aimg.ignorehitpause
-					e.aimg.palfx[0] = syncChar.aimg.palfx[0] // Settings are in the first element
+					e.aimg.ownPalFX()[0] = syncChar.aimg.palfx[0] // Settings are in the first element
+					e.aimg.palfxShared, syncChar.aimg.palfxShared = true, true
 				}
 			}
 		}
@@ -3133,8 +3162,8 @@ type CharGlobalInfo struct {
 	data                    CharData
 	velocity                CharVelocity
 	movement                CharMovement
-	states                  map[int32]StateBytecode
-	callFuncs               map[string]BytecodeFunction
+	states                  map[int32]*StateBytecode
+	callFuncs               map[string]*BytecodeFunction
 	hitPauseToggleFlagCount int32
 	quotes                  [MaxQuotes]string
 	movelists               map[int]string
@@ -3157,8 +3186,8 @@ func newCharGlobalInfo() CharGlobalInfo {
 	gi := CharGlobalInfo{
 		localcoord:    [2]int32{320, 240},
 		constants:     make(map[string]float32),
-		states:        make(map[int32]StateBytecode),
-		callFuncs:     make(map[string]BytecodeFunction),
+		states:        make(map[int32]*StateBytecode),
+		callFuncs:     make(map[string]*BytecodeFunction),
 		animTable:     NewAnimationTable(),
 		palInfo:       make(map[int]PalInfo, sys.cfg.Config.PaletteMax),
 		fnt:           make(map[int]*Fnt),
@@ -3378,10 +3407,10 @@ type Char struct {
 	vel                 [3]float32
 	facing              float32
 	fbFlip              bool
-	cnsvar              map[int32]int32
-	cnsfvar             map[int32]float32
-	cnssysvar           map[int32]int32
-	cnssysfvar          map[int32]float32
+	cnsvar              varTable[int32]
+	cnsfvar             varTable[float32]
+	cnssysvar           varTable[int32]
+	cnssysfvar          varTable[float32]
 	CharSystemVar
 	aimg                 *AfterImage
 	p1facing             float32
@@ -3405,8 +3434,9 @@ type Char struct {
 	selectNo             int
 	inheritJuggle        int32
 	inheritChannels      int32
-	mapArray             map[string]float32
-	mapDefault           map[string]float32
+	mapArray             mapTable
+	remapShared          bool
+	mapDefault           mapTable
 	remapSpr             RemapPreset
 	clipboardText        []string
 	dialogue             []string
@@ -3721,11 +3751,8 @@ func (c *Char) applyMapOverrides() {
 	if ocd == nil || len(ocd.maps) == 0 {
 		return
 	}
-	if c.mapArray == nil {
-		c.mapArray = make(map[string]float32)
-	}
 	for k, v := range ocd.maps {
-		c.mapArray[k] = v
+		c.mapArray.put(k, v)
 	}
 }
 
@@ -3760,7 +3787,7 @@ func (c *Char) load(def string) error {
 	gi.def = def
 
 	// Reset DEF file maps
-	c.mapDefault = make(map[string]float32)
+	c.mapDefault = mapTable{}
 
 	if err := c.loadFx(def); err != nil {
 		LogMessage("Error loading FX for %s: %v", def, err)
@@ -3910,7 +3937,7 @@ func (c *Char) load(def string) error {
 				mapArray = false
 
 				for key, value := range is {
-					c.mapDefault[key] = float32(Atof(value))
+					c.mapDefault.put(key, float32(Atof(value)))
 				}
 			}
 		case "shaders":
@@ -5349,8 +5376,8 @@ func (c *Char) command(pn, i int) bool {
 	cl := c.cmd[pn].At(i)
 
 	// Check if any of them are buffered
-	for _, c := range cl {
-		if c.curbuftime > 0 {
+	for i := range cl {
+		if cl[i].curbuftime > 0 {
 			return true
 		}
 	}
@@ -6640,8 +6667,9 @@ func (c *Char) stateChange1(no int32, pn int) bool {
 	}
 
 	// Always attempt to change to the state we set to.
-	var ok bool
-	if c.ss.sb, ok = sys.cgi[pn].states[c.ss.no]; !ok {
+	if sb, ok := sys.cgi[pn].states[c.ss.no]; ok {
+		c.ss.sb = *sb
+	} else {
 		sys.appendToConsole(c.warn() + fmt.Sprintf("changed to invalid state %v (from state %v)", no, c.ss.prevno))
 		if !sys.ignoreMostErrors {
 			LogMessage("Invalid state: P%v:%v", pn+1, no)
@@ -6684,7 +6712,7 @@ func (c *Char) stateChange1(no int32, pn int) bool {
 func (c *Char) persistentChangeStateHitpauseCorrection(sbc *StateBytecode) {
 	// Nested structures do not need to be considered
 	for _, sctrl := range sbc.block.ctrls {
-		if sctrlBlock, ok := sctrl.(StateBlock); ok {
+		if sctrlBlock, ok := sctrl.(*StateBlock); ok {
 			idx := sctrlBlock.persistentIndex
 			if idx >= 0 && int(idx) < len(sbc.ctrlsps) {
 				// If the destination SCTRL is persistent=0 (run-once)
@@ -6893,6 +6921,7 @@ func (c *Char) newHelper() (h *Char) {
 	h.ownpal = false
 	h.preserve = false
 	h.remapSpr = make(RemapPreset)
+	h.remapShared = false
 
 	// Copy some parent parameters
 	h.parentId = c.id
@@ -8005,10 +8034,10 @@ func (c *Char) initConstants() {
 }
 
 func (c *Char) initCnsVar() {
-	c.cnsvar = make(map[int32]int32)
-	c.cnsfvar = make(map[int32]float32)
-	c.cnssysvar = make(map[int32]int32)
-	c.cnssysfvar = make(map[int32]float32)
+	c.cnsvar = varTable[int32]{}
+	c.cnsfvar = varTable[float32]{}
+	c.cnssysvar = varTable[int32]{}
+	c.cnssysfvar = varTable[float32]{}
 }
 
 func (c *Char) varGet(i int32) BytecodeValue {
@@ -8016,14 +8045,7 @@ func (c *Char) varGet(i int32) BytecodeValue {
 		sys.appendToConsole(c.warn() + fmt.Sprintf("var index %v must be positive", i))
 		return BytecodeUndefined()
 	}
-	// Check var (map)
-	val, ok := c.cnsvar[i]
-	// If key found
-	if ok {
-		return BytecodeInt(val)
-	}
-	// If var not set yet
-	return BytecodeInt(0)
+	return BytecodeInt(c.cnsvar.get(i))
 }
 
 func (c *Char) fvarGet(i int32) BytecodeValue {
@@ -8032,11 +8054,7 @@ func (c *Char) fvarGet(i int32) BytecodeValue {
 		return BytecodeUndefined()
 	}
 
-	val, ok := c.cnsfvar[i]
-	if ok {
-		return BytecodeFloat(val)
-	}
-	return BytecodeFloat(0)
+	return BytecodeFloat(c.cnsfvar.get(i))
 }
 
 func (c *Char) sysVarGet(i int32) BytecodeValue {
@@ -8045,11 +8063,7 @@ func (c *Char) sysVarGet(i int32) BytecodeValue {
 		return BytecodeUndefined()
 	}
 
-	val, ok := c.cnssysvar[i]
-	if ok {
-		return BytecodeInt(val)
-	}
-	return BytecodeInt(0)
+	return BytecodeInt(c.cnssysvar.get(i))
 }
 
 func (c *Char) sysFvarGet(i int32) BytecodeValue {
@@ -8058,11 +8072,7 @@ func (c *Char) sysFvarGet(i int32) BytecodeValue {
 		return BytecodeUndefined()
 	}
 
-	val, ok := c.cnssysfvar[i]
-	if ok {
-		return BytecodeFloat(val)
-	}
-	return BytecodeFloat(0)
+	return BytecodeFloat(c.cnssysfvar.get(i))
 }
 
 func (c *Char) cnsVarSet(i int32, value BytecodeValue, scType int32, varType int32) BytecodeValue {
@@ -8111,7 +8121,7 @@ func (c *Char) varSet(i, v int32) BytecodeValue {
 		return BytecodeUndefined()
 	}
 
-	c.cnsvar[i] = v       // Create or update the key
+	c.cnsvar.put(i, v)    // Create or update the key
 	return BytecodeInt(v) // We also return the value because var assignment can be used in expressions
 }
 
@@ -8121,7 +8131,7 @@ func (c *Char) fvarSet(i int32, v float32) BytecodeValue {
 		return BytecodeUndefined()
 	}
 
-	c.cnsfvar[i] = v
+	c.cnsfvar.put(i, v)
 	return BytecodeFloat(v)
 }
 
@@ -8131,7 +8141,7 @@ func (c *Char) sysVarSet(i, v int32) BytecodeValue {
 		return BytecodeUndefined()
 	}
 
-	c.cnssysvar[i] = v
+	c.cnssysvar.put(i, v)
 	return BytecodeInt(v)
 }
 
@@ -8141,7 +8151,7 @@ func (c *Char) sysFvarSet(i int32, v float32) BytecodeValue {
 		return BytecodeUndefined()
 	}
 
-	c.cnssysfvar[i] = v
+	c.cnssysfvar.put(i, v)
 	return BytecodeFloat(v)
 }
 
@@ -8151,12 +8161,8 @@ func (c *Char) varAdd(i, v int32) BytecodeValue {
 		return BytecodeUndefined()
 	}
 
-	if _, ok := c.cnsvar[i]; ok {
-		c.cnsvar[i] += v
-	} else {
-		c.cnsvar[i] = v
-	}
-	return BytecodeInt(c.cnsvar[i])
+	c.cnsvar.put(i, c.cnsvar.get(i)+v)
+	return BytecodeInt(c.cnsvar.get(i))
 }
 
 func (c *Char) fvarAdd(i int32, v float32) BytecodeValue {
@@ -8165,12 +8171,8 @@ func (c *Char) fvarAdd(i int32, v float32) BytecodeValue {
 		return BytecodeUndefined()
 	}
 
-	if _, ok := c.cnsfvar[i]; ok {
-		c.cnsfvar[i] += v
-	} else {
-		c.cnsfvar[i] = v
-	}
-	return BytecodeFloat(c.cnsfvar[i])
+	c.cnsfvar.put(i, c.cnsfvar.get(i)+v)
+	return BytecodeFloat(c.cnsfvar.get(i))
 }
 
 func (c *Char) sysVarAdd(i, v int32) BytecodeValue {
@@ -8179,12 +8181,8 @@ func (c *Char) sysVarAdd(i, v int32) BytecodeValue {
 		return BytecodeUndefined()
 	}
 
-	if _, ok := c.cnssysvar[i]; ok {
-		c.cnssysvar[i] += v
-	} else {
-		c.cnssysvar[i] = v
-	}
-	return BytecodeInt(c.cnssysvar[i])
+	c.cnssysvar.put(i, c.cnssysvar.get(i)+v)
+	return BytecodeInt(c.cnssysvar.get(i))
 }
 
 func (c *Char) sysFvarAdd(i int32, v float32) BytecodeValue {
@@ -8193,23 +8191,19 @@ func (c *Char) sysFvarAdd(i int32, v float32) BytecodeValue {
 		return BytecodeUndefined()
 	}
 
-	if _, ok := c.cnssysfvar[i]; ok {
-		c.cnssysfvar[i] += v
-	} else {
-		c.cnssysfvar[i] = v
-	}
-	return BytecodeFloat(c.cnssysfvar[i])
+	c.cnssysfvar.put(i, c.cnssysfvar.get(i)+v)
+	return BytecodeFloat(c.cnssysfvar.get(i))
 }
 
 // Due to the use of generics this one technically isn't a Char method
-func varRangeSetSub[T int32 | float32](c *Char, m *map[int32]T, first, last int32, val T) {
+func varRangeSetSub[T int32 | float32](c *Char, m *varTable[T], first, last int32, val T) {
 	if first < 0 || first > last {
 		return
 	}
 
 	// Just clear the whole map if full range is set to 0
 	if val == 0 && first == 0 && last >= math.MaxInt32 {
-		*m = make(map[int32]T)
+		*m = varTable[T]{}
 		return
 	}
 
@@ -8218,15 +8212,10 @@ func varRangeSetSub[T int32 | float32](c *Char, m *map[int32]T, first, last int3
 	if val == 0 {
 		// Map iteration order is randomized. Collect and sort matching keys so
 		// the MaxLoop cap clears the same variables on every peer.
-		keys := make([]int, 0, Min(len(*m), MaxLoop))
-		for k := range *m {
-			if k >= first && k <= last {
-				keys = append(keys, int(k))
-			}
-		}
+		keys := m.keys(first, last)
 		sort.Ints(keys)
 		for _, k := range keys {
-			delete(*m, int32(k))
+			m.remove(int32(k))
 			loopCount++
 			if loopCount >= MaxLoop {
 				break
@@ -8235,7 +8224,7 @@ func varRangeSetSub[T int32 | float32](c *Char, m *map[int32]T, first, last int3
 	} else {
 		// Set values. Must iterate the specified range
 		for i := first; i <= last; i++ {
-			(*m)[i] = val
+			m.put(i, val)
 			loopCount++
 			if loopCount >= MaxLoop || i == math.MaxInt32 { // Prevents overflow when i++
 				break
@@ -9443,6 +9432,7 @@ func (c *Char) remapPal(pfx *PalFX, src [2]int32, dst [2]int32) {
 	}
 
 	// Perform palette remap
+	pfx.remap = cloneSlice(pfx.remap)
 	if plist.SwapPalMap(&pfx.remap) {
 		// Always remap the requested source palette
 		plist.Remap(si, di)
@@ -9531,10 +9521,28 @@ func (c *Char) drawPal() [2]int32 {
 type RemapTable map[int32][2]int32
 type RemapPreset map[int32]RemapTable
 
+func (c *Char) ownRemap() {
+	if !c.remapShared || c.remapSpr == nil {
+		return
+	}
+	old := c.remapSpr
+	c.remapSpr = make(RemapPreset, len(old))
+	for group, table := range old {
+		c.remapSpr[group] = cloneMap(table)
+	}
+	c.remapShared = false
+	for _, anim := range []*Animation{c.anim, c.animBackup} {
+		if anim != nil && sameMap(anim.remap, old) {
+			anim.remap = c.remapSpr
+		}
+	}
+}
+
 func (c *Char) remapSprite(src [2]int32, dst [2]int32) {
 	if src[0] == -1 || src[1] == -1 || dst[0] == -1 || dst[1] == -1 {
 		return
 	}
+	c.ownRemap()
 	if _, ok := c.remapSpr[src[0]]; !ok {
 		c.remapSpr[src[0]] = make(RemapTable)
 	}
@@ -9561,36 +9569,36 @@ func (c *Char) mapSet(s string, Value float32, scType int32) BytecodeValue {
 	key := strings.ToLower(s)
 	switch scType {
 	case 0: // MapSet
-		c.mapArray[key] = Value
+		c.mapArray.put(key, Value)
 	case 1: // MapAdd
-		c.mapArray[key] += Value
+		c.mapArray.put(key, c.mapArray.get(key)+Value)
 	case 2: // ParentMapSet
 		if p := c.parent(true); p != nil {
-			p.mapArray[key] = Value
+			p.mapArray.put(key, Value)
 		}
 	case 3: // ParentMapAdd
 		if p := c.parent(true); p != nil {
-			p.mapArray[key] += Value
+			p.mapArray.put(key, p.mapArray.get(key)+Value)
 		}
 	case 4: // RootMapSet
 		if r := c.root(true); r != nil {
-			r.mapArray[key] = Value
+			r.mapArray.put(key, Value)
 		}
 	case 5: // RootMapAdd
 		if r := c.root(true); r != nil {
-			r.mapArray[key] += Value
+			r.mapArray.put(key, r.mapArray.get(key)+Value)
 		}
 	case 6: // TeamMapSet
 		if c.teamside == -1 {
 			for i := MaxSimul * 2; i < MaxPlayerNo; i += 1 {
 				if len(sys.chars[i]) > 0 {
-					sys.chars[i][0].mapArray[key] = Value
+					sys.chars[i][0].mapArray.put(key, Value)
 				}
 			}
 		} else {
 			for i := c.teamside; i < MaxSimul*2; i += 2 {
 				if len(sys.chars[i]) > 0 {
-					sys.chars[i][0].mapArray[key] = Value
+					sys.chars[i][0].mapArray.put(key, Value)
 				}
 			}
 		}
@@ -9598,13 +9606,13 @@ func (c *Char) mapSet(s string, Value float32, scType int32) BytecodeValue {
 		if c.teamside == -1 {
 			for i := MaxSimul * 2; i < MaxPlayerNo; i += 1 {
 				if len(sys.chars[i]) > 0 {
-					sys.chars[i][0].mapArray[key] += Value
+					sys.chars[i][0].mapArray.put(key, sys.chars[i][0].mapArray.get(key)+Value)
 				}
 			}
 		} else {
 			for i := c.teamside; i < MaxSimul*2; i += 2 {
 				if len(sys.chars[i]) > 0 {
-					sys.chars[i][0].mapArray[key] += Value
+					sys.chars[i][0].mapArray.put(key, sys.chars[i][0].mapArray.get(key)+Value)
 				}
 			}
 		}
@@ -9614,18 +9622,10 @@ func (c *Char) mapSet(s string, Value float32, scType int32) BytecodeValue {
 
 // Used to init, fully reset or partially reset the map array
 func (c *Char) mapReset(exclude []string) {
-	// Initialize mapArray if nil
-	if c.mapArray == nil {
-		c.mapArray = make(map[string]float32)
-	}
-
 	// Fast path for full reset
 	// Just remake the map and populate with defaults
 	if len(exclude) == 0 {
-		c.mapArray = make(map[string]float32)
-		for k, v := range c.mapDefault {
-			c.mapArray[k] = v
-		}
+		c.mapArray = c.mapDefault.clone(nil)
 		return
 	}
 
@@ -9647,29 +9647,20 @@ func (c *Char) mapReset(exclude []string) {
 		return false
 	}
 
-	// Process existing keys
-	// Restore defaults or delete non-defaults
-	for k := range c.mapArray {
-		kLow := strings.ToLower(k)
-		if isExcluded(kLow) {
-			continue
+	old := c.mapArray
+	c.mapArray = mapTable{}
+	old.each(func(k string, v float32) {
+		if isExcluded(strings.ToLower(k)) {
+			c.mapArray.put(k, v)
+		} else if v, ok := c.mapDefault.lookup(k); ok {
+			c.mapArray.put(k, v)
 		}
-
-		if v, ok := c.mapDefault[k]; ok {
-			c.mapArray[k] = v
-		} else {
-			delete(c.mapArray, k)
+	})
+	c.mapDefault.each(func(k string, v float32) {
+		if _, ok := c.mapArray.lookup(k); !ok && !isExcluded(strings.ToLower(k)) {
+			c.mapArray.put(k, v)
 		}
-	}
-
-	// Restore missing defaults
-	// If a default exists but wasn't in mapArray and isn't excluded, bring it back
-	for k, v := range c.mapDefault {
-		kLow := strings.ToLower(k)
-		if _, ok := c.mapArray[k]; !ok && !isExcluded(kLow) {
-			c.mapArray[k] = v
-		}
-	}
+	})
 }
 
 func (c *Char) appendDialogue(s string, reset bool) {
@@ -10151,19 +10142,19 @@ func (c *Char) offsetY() float32 {
 }
 
 // Gather the character as well as all its proxy children (and their proxy children) in a flat slice
-func (c *Char) flattenClsnProxies() []*Char {
-	// Fast path if char has no children
-	hasProxy := false
+func (c *Char) hasClsnProxy() bool {
+	if !sys.clsnProxiesUsed {
+		return false
+	}
 	for _, childID := range c.children {
 		if child := sys.playerID(childID); child != nil && child.isclsnproxy {
-			hasProxy = true
-			break
+			return true
 		}
 	}
-	if !hasProxy {
-		return []*Char{c}
-	}
+	return false
+}
 
+func (c *Char) flattenClsnProxies() []*Char {
 	// Slow path if char has proxies
 	list := make([]*Char, 0, 8)
 
@@ -10238,6 +10229,10 @@ func (c *Char) getClsn(group int32) [][4]float32 {
 		original = [][4]float32{c.sizeToBox()}
 	}
 
+	if len(c.clsnOverrides) == 0 {
+		return original[:len(original):len(original)]
+	}
+
 	// Just in case, copy the slice so the original is never mutated
 	final := make([][4]float32, len(original))
 	copy(final, original)
@@ -10306,10 +10301,9 @@ func (c *Char) projClsnCheck(p *Projectile, cbox, pbox int32) bool {
 	}
 
 	// Get char and its proxies
-	var charTotal []*Char
-	if cbox == 3 {
-		charTotal = []*Char{c} // Except if size box
-	} else {
+	single := [1]*Char{c}
+	charTotal := single[:]
+	if cbox != 3 && c.hasClsnProxy() { // Except if size box
 		charTotal = c.flattenClsnProxies()
 	}
 
@@ -10430,19 +10424,13 @@ func (c *Char) clsnCheck(getter *Char, charbox, getterbox int32, reqcheck bool) 
 	}
 
 	// Determine which characters to check
-	var charTotal []*Char
-	if charbox == 3 {
-		// Only base character for size box
-		charTotal = []*Char{c}
-	} else {
-		// Otherwise include all proxies
+	// Only base character for size box, otherwise include all proxies
+	single := [2]*Char{c, getter}
+	charTotal, getterTotal := single[:1], single[1:]
+	if charbox != 3 && c.hasClsnProxy() {
 		charTotal = c.flattenClsnProxies()
 	}
-
-	var getterTotal []*Char
-	if getterbox == 3 {
-		getterTotal = []*Char{getter}
-	} else {
+	if getterbox != 3 && getter.hasClsnProxy() {
 		getterTotal = getter.flattenClsnProxies()
 	}
 
@@ -10537,7 +10525,7 @@ func (c *Char) hitByAttrTrigger(attr int32) bool {
 }
 
 // Check vulnerability in a single HitBy slot
-func (c *Char) checkHitBySlot(hb HitBy, getterno int, getterid, ghdattr, attrsca int32) bool {
+func (c *Char) checkHitBySlot(hb *HitBy, getterno int, getterid, ghdattr, attrsca int32) bool {
 	// Attribute
 	// Note: State type and attack attributes must be checked individually
 	attrCheck := hb.flag >= 0
@@ -10570,7 +10558,9 @@ func (c *Char) checkHitByAllSlots(getterno int, getterid, ghdattr, attrsca int32
 	hasStackSlot := false
 	nonStackHit := true
 
-	for _, hb := range c.hitby {
+	for i := range c.hitby {
+		hb := &c.hitby[i]
+
 		// Skip inactive slots
 		if hb.time == 0 {
 			continue
@@ -13147,6 +13137,7 @@ type CharList struct {
 	creationOrder    []*Char // Sorted by age
 	runOrder         []*Char // Sorted by process priority
 	idMap            map[int32]*Char
+	idMapShared      bool
 	enemyNearChanged bool
 }
 
@@ -13170,6 +13161,14 @@ func (cl *CharList) clear() {
 	}
 }
 
+func (cl *CharList) ownIdMap() map[int32]*Char {
+	if cl.idMapShared {
+		cl.idMap = cloneMap(cl.idMap)
+		cl.idMapShared = false
+	}
+	return cl.idMap
+}
+
 func (cl *CharList) add(c *Char) {
 	// A char ID conflict would be catastrophic for the game logic, so we might as well crash
 	// https://github.com/ikemen-engine/Ikemen-GO/issues/2856
@@ -13182,7 +13181,7 @@ func (cl *CharList) add(c *Char) {
 	cl.runOrder = append(cl.runOrder, c)
 
 	// Update char ID map for fast lookup
-	cl.idMap[c.id] = c
+	cl.ownIdMap()[c.id] = c
 }
 
 func (cl *CharList) delete(dc *Char) {
@@ -13191,7 +13190,7 @@ func (cl *CharList) delete(dc *Char) {
 	// https://github.com/ikemen-engine/Ikemen-GO/issues/3247
 	for k, v := range cl.idMap {
 		if v == dc {
-			delete(cl.idMap, k)
+			delete(cl.ownIdMap(), k)
 			// Just in case, don't break so we also remove eventual duplicates
 			break
 		}
@@ -13310,11 +13309,13 @@ func (cl *CharList) commandUpdate() {
 						}
 					}
 					// Update commands
+					sys.keyStates = keyStateCache{buffer: c.cmd[0].Buffer}
 					for i := range c.cmd {
 						extratime := Btoi(hpbuf || pausebuf) + Btoi(winbuf)
 						helperbug := c.helperIndex != 0 && c.stWgi().ikemenver[0] == 0 && c.stWgi().ikemenver[1] == 0
 						c.cmd[i].Step(c.controller < 0, helperbug, hpbuf, pausebuf, extratime)
 					}
+					sys.keyStates.buffer = nil
 					// Enable AI cheated command
 					c.cpucmd = cheat
 				}
@@ -13688,14 +13689,6 @@ func (cl *CharList) hitDetectionProjectile(getter *Char) {
 				continue
 			}
 
-			c := p.owner()
-
-			// Skip if owner has been destroyed
-			// In this case the projectile still travels and interacts with other projectiles, but can't interact with players
-			if c == nil {
-				continue
-			}
-
 			// In Mugen, projectiles couldn't hit their root even with the proper affectteam
 			if i == getter.playerNo && getter.helperIndex == 0 &&
 				(getter.teamside == p.hitdef.teamside) && !p.platform {
@@ -13707,6 +13700,14 @@ func (cl *CharList) hitDetectionProjectile(getter *Char) {
 			if p.hitdef.affectteam != 0 &&
 				((getter.teamside != p.hitdef.teamside) != (p.hitdef.affectteam > 0) ||
 					(getter.teamside == p.hitdef.teamside) != (p.hitdef.affectteam < 0)) {
+				continue
+			}
+
+			c := p.owner()
+
+			// Skip if owner has been destroyed
+			// In this case the projectile still travels and interacts with other projectiles, but can't interact with players
+			if c == nil {
 				continue
 			}
 
