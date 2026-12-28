@@ -779,13 +779,22 @@ func (s *System) drawSessionStatus() {
 	defer s.restoreAspectState(state)
 	panel := aspectStateForSize(s.scrrect[2], s.scrrect[3])
 	scaleX, scaleY := s.debugTextScale(panel)
-	x, y := (320-panel.gameWidth)/2+1, 240-panel.gameHeight
+	lineHeight := float32(s.debugFont.fnt.Size[1]) * s.debugFont.yscl / scaleY
+	x, y := float32(160), 240-lineHeight*(float32(len(lines))+0.5)
+	width := int32(0)
+	for _, line := range lines {
+		width = Max(width, s.debugFont.fnt.TextWidth(line, 0, 0))
+	}
+	padding := lineHeight * panel.heightScale / 2
+	boxWidth := int32(float32(width)*s.debugFont.xscl*panel.widthScale/scaleX + 2*padding)
+	boxHeight := int32(lineHeight*panel.heightScale*float32(len(lines)) + padding)
+	FillRect([4]int32{(s.scrrect[2] - boxWidth) / 2, s.scrrect[3] - boxHeight, boxWidth, boxHeight}, 0x000000, [2]int32{255, 0}, nil)
 	s.debugFont.SetColor(255, 255, 255, 255)
 	for _, line := range lines {
-		y += float32(s.debugFont.fnt.Size[1]) * s.debugFont.yscl / scaleY
+		y += lineHeight
 		s.withAspectState(panel, func() {
 			s.debugFont.fnt.Print(line, x, y, s.debugFont.xscl/scaleX, s.debugFont.yscl/scaleY, 0,
-				Rotation{0, 0, 0}, 0, 0, 0, 1, &s.scrrect, s.debugFont.palfx, s.debugFont.frgba)
+				Rotation{0, 0, 0}, 0, 0, 0, 0, &s.scrrect, s.debugFont.palfx, s.debugFont.frgba)
 		})
 	}
 }
