@@ -368,6 +368,22 @@ jobs:
               curl -fsSL "$SDL2_LICENSE"
               echo
             fi
+            echo "Section 7: GekkoNet and Notices"
+            echo "-------------------------------"
+            echo "Upstream: https://github.com/HeatXD/GekkoNet"
+            echo
+            cat thirdparty/GekkoNet/LICENSE
+            echo
+            echo "zpp_bits (part of GekkoNet):"
+            echo "----------------------------"
+            cat thirdparty/GekkoNet/GekkoLib/thirdparty/zpp/LICENSE
+            echo
+            echo "Section 8: ENet and Notices"
+            echo "---------------------------"
+            echo "Upstream: https://github.com/zpl-c/enet"
+            echo
+            cat thirdparty/enet/LICENSE
+            echo
           } > LICENSES.txt
 
       - name: Build (POSIX)
