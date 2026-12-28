@@ -1282,7 +1282,7 @@ func (s *System) sessionInputs() *netFrame {
 		return &s.rollback.inputs
 	case s.replayFile != nil:
 		return &s.replayFile.inputs
-	case s.netConnection != nil:
+	case s.netConnection != nil && s.netConnection.joined:
 		return &s.netConnection.inputs
 	}
 	return nil

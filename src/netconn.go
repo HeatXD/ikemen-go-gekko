@@ -216,27 +216,27 @@ type spectatorRequest struct {
 }
 
 type NetConnection struct {
-	link             *netlink.Link
-	host             bool
-	remote           byte
-	reader           *InputReader
-	inputs           netFrame
-	session          *netSession
-	lingering        *netSession
-	started          bool
-	opened           time.Time
-	epoch            byte
-	confirmed        int
-	segments         []*netSegment
-	requests         []spectatorRequest
-	header           *ReplayHeader
-	recording        *os.File
-	headerWritten    bool
-	preMatchTime     int32
-	loadedSent       bool
-	loadingStarted   time.Time
-	uiInputDebounced bool
-	closed           bool
+	link           *netlink.Link
+	host           bool
+	remote         byte
+	reader         *InputReader
+	inputs         netFrame
+	session        *netSession
+	lingering      *netSession
+	started        bool
+	opened         time.Time
+	epoch          byte
+	confirmed      int
+	segments       []*netSegment
+	requests       []spectatorRequest
+	header         *ReplayHeader
+	recording      *os.File
+	headerWritten  bool
+	preMatchTime   int32
+	loadedSent     bool
+	loadingStarted time.Time
+	joined         bool
+	closed         bool
 }
 
 func NewNetConnection() *NetConnection {
@@ -276,10 +276,15 @@ func (nc *NetConnection) IsConnected() bool {
 		return false
 	}
 	connected := nc.link.Connected()
-	if connected && !nc.uiInputDebounced {
+	if connected && !nc.joined {
 		sys.uiResetTokenGuard()
+		for _, cl := range sys.commandLists {
+			if cl != nil {
+				cl.BufReset()
+			}
+		}
 	}
-	nc.uiInputDebounced = connected
+	nc.joined = nc.joined || connected
 	return connected
 }
 
