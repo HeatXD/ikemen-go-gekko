@@ -5,6 +5,11 @@
   </a>
 </p>
 
+> [!NOTE]
+> This is my own experimental fork of [Ikemen GO](https://github.com/ikemen-engine/Ikemen-GO), based on the 1.0 release. It replaces the original netplay with rollback netplay built on [GekkoNet](https://github.com/HeatXD/GekkoNet).
+>
+> It is not an official version, and the official downloads linked below do not include these changes. Please do not report problems with this fork to the Ikemen GO team.
+
 Ikemen GO is an open source fighting game engine that supports resources from the [M.U.G.E.N](https://en.wikipedia.org/wiki/Mugen_(game_engine)) engine, written in Google’s programming language, [Go](https://go.dev/). It is a complete rewrite of a prior engine known simply as Ikemen.
 
 ## Features
