@@ -2451,6 +2451,7 @@ func systemScriptInit(l *lua.LState) {
 		@tparam string host Host address (IP or hostname), or `steam:` and a Steam ID.
 		  If an empty string, listen for an incoming connection. If `steam`, listen
 		  through Steam. Otherwise connect to the given host.
+		@tparam[opt=false] boolean room The session is one match of a Steam room.
 		@treturn boolean success `false` if the connection could not be started.*/
 		if sys.netConnection != nil {
 			l.RaiseError("\nConnection already established.\n")
@@ -2458,6 +2459,7 @@ func systemScriptInit(l *lua.LState) {
 		sys.sessionWarning = ""
 		sys.chars = [len(sys.chars)][]*Char{}
 		sys.netConnection = NewNetConnection()
+		sys.netConnection.room = !nilArg(l, 2) && boolArg(l, 2)
 
 		var err error
 		switch host := strArg(l, 1); host {
@@ -2538,6 +2540,25 @@ func systemScriptInit(l *lua.LState) {
 			sys.netConnection = nil
 		}
 		return 0
+	})
+	luaRegister(l, "finishNetPlay", func(*lua.LState) int {
+		/*Finish a netplay session without cutting off the others. Call it every frame until it
+		returns `true`, then call `exitNetPlay`.
+		@function finishNetPlay
+		@treturn boolean finished `true` when the other player and all spectators are done.*/
+		l.Push(lua.LBool(sys.netConnection.Finish()))
+		return 1
+	})
+	luaRegister(l, "isRoomSession", func(*lua.LState) int {
+		/*Check whether the current netplay session or replay is one match of a Steam room.
+		@function isRoomSession
+		@treturn boolean room*/
+		room := sys.netConnection != nil && sys.netConnection.room
+		if sys.replayFile != nil {
+			room = sys.replayFile.room
+		}
+		l.Push(lua.LBool(room))
+		return 1
 	})
 	luaRegister(l, "exitReplay", func(*lua.LState) int {
 		/*Exit replay mode and restore normal video settings.
@@ -3270,77 +3291,116 @@ func systemScriptInit(l *lua.LState) {
 		l.Push(lua.LString(id))
 		return 1
 	})
-	luaRegister(l, "getSteamLobby", func(*lua.LState) int {
-		/*Get the current Steam lobby.
-		@function getSteamLobby
-		@treturn table lobby `id` and `host` (Steam IDs, empty until known), and `members`,
-		  a list of tables with `id` and `name`.
+	luaRegister(l, "getSteamRoom", func(*lua.LState) int {
+		/*Get the current Steam room.
+		@function getSteamRoom
+		@treturn table room `id` and `owner` (Steam IDs, empty until known), `match` (number of
+		  the last match), `playing`, and `members`, a list of tables with `id`, `name` and
+		  `ready` in playing order. The first two members play, the others wait their turn.
 		@treturn string error Empty when there is no error.*/
-		lobby, err := steam.CurrentLobby()
-		id := func(value uint64) lua.LString {
-			if value == 0 {
-				return ""
-			}
-			return lua.LString(strconv.FormatUint(value, 10))
-		}
+		room, err := steam.CurrentRoom()
 		members := l.NewTable()
-		for _, member := range lobby.Members {
+		for _, member := range room.Members {
 			entry := l.NewTable()
-			entry.RawSetString("id", id(member.ID))
+			entry.RawSetString("id", steamIDString(member.ID))
 			entry.RawSetString("name", lua.LString(member.Name))
+			entry.RawSetString("ready", lua.LBool(member.Ready))
 			members.Append(entry)
 		}
 		tbl := l.NewTable()
-		tbl.RawSetString("id", id(lobby.ID))
-		tbl.RawSetString("host", id(lobby.Host))
+		tbl.RawSetString("id", steamIDString(room.ID))
+		tbl.RawSetString("owner", steamIDString(room.Owner))
+		tbl.RawSetString("match", lua.LNumber(room.Match))
+		tbl.RawSetString("playing", lua.LBool(room.Playing))
 		tbl.RawSetString("members", members)
-		text := ""
-		if err != nil {
-			text = err.Error()
-		}
 		l.Push(tbl)
-		l.Push(lua.LString(text))
+		l.Push(errorString(err))
 		return 2
 	})
-	luaRegister(l, "steamLobbyCreate", func(*lua.LState) int {
-		/*Create a Steam lobby that friends can join, with room for both players and all spectators.
-		@function steamLobbyCreate
-		@treturn string error Empty when the request was sent. Use `getSteamLobby` to follow it.*/
-		text := ""
-		if err := steam.CreateLobby(netPlayers + sys.cfg.Netplay.Spectators); err != nil {
-			text = err.Error()
+	luaRegister(l, "getSteamRooms", func(*lua.LState) int {
+		/*Get the rooms found by the last `steamRoomSearch`, nearest first.
+		@function getSteamRooms
+		@treturn table rooms List of tables with `id`, `name`, `members`, `limit`, `ping`
+		  (estimated milliseconds, `-1` when unknown), `playing` and `quick`.
+		@treturn boolean searching `true` while a search is running.*/
+		found, searching := steam.FoundRooms()
+		rooms := l.NewTable()
+		for _, room := range found {
+			entry := l.NewTable()
+			entry.RawSetString("id", steamIDString(room.ID))
+			entry.RawSetString("name", lua.LString(room.Name))
+			entry.RawSetString("members", lua.LNumber(room.Members))
+			entry.RawSetString("limit", lua.LNumber(room.Limit))
+			entry.RawSetString("ping", lua.LNumber(room.Ping))
+			entry.RawSetString("playing", lua.LBool(room.Playing))
+			entry.RawSetString("quick", lua.LBool(room.Quick))
+			rooms.Append(entry)
 		}
-		l.Push(lua.LString(text))
+		l.Push(rooms)
+		l.Push(lua.LBool(searching))
+		return 2
+	})
+	luaRegister(l, "steamRoomCreate", func(*lua.LState) int {
+		/*Create a Steam room with space for both players and all spectators.
+		@function steamRoomCreate
+		@tparam string type `public`, `friends` or `invite`.
+		@tparam[opt=false] boolean quick Marks the room as opened by quick match.
+		@treturn string error Empty when the request was sent. Use `getSteamRoom` to follow it.*/
+		types := map[string]steam.RoomType{"public": steam.Public, "friends": steam.FriendsOnly, "invite": steam.Private}
+		kind, ok := types[strArg(l, 1)]
+		if !ok {
+			l.RaiseError("\nInvalid room type: %s\n", strArg(l, 1))
+		}
+		quick := !nilArg(l, 2) && boolArg(l, 2)
+		l.Push(errorString(steam.CreateRoom(kind, netPlayers+sys.cfg.Netplay.Spectators, roomGame(), quick)))
 		return 1
 	})
-	luaRegister(l, "steamLobbyInvite", func(*lua.LState) int {
-		/*Open the Steam window to invite friends to the current lobby.
-		@function steamLobbyInvite
-		@treturn boolean opened `false` when there is no lobby or the Steam overlay is off.*/
-		l.Push(lua.LBool(steam.InviteToLobby()))
+	luaRegister(l, "steamRoomInvite", func(*lua.LState) int {
+		/*Open the Steam window to invite friends to the current room.
+		@function steamRoomInvite
+		@treturn boolean opened `false` when there is no room or the Steam overlay is off.*/
+		l.Push(lua.LBool(steam.InviteToRoom()))
 		return 1
 	})
-	luaRegister(l, "steamLobbyJoin", func(*lua.LState) int {
-		/*Join a Steam lobby.
-		@function steamLobbyJoin
-		@tparam string id Lobby ID.
-		@treturn string error Empty when the request was sent. Use `getSteamLobby` to follow it.*/
+	luaRegister(l, "steamRoomJoin", func(*lua.LState) int {
+		/*Join a Steam room.
+		@function steamRoomJoin
+		@tparam string id Room ID.
+		@treturn string error Empty when the request was sent. Use `getSteamRoom` to follow it.*/
 		id, err := strconv.ParseUint(strArg(l, 1), 10, 64)
 		if err == nil {
-			err = steam.JoinLobby(id)
+			err = steam.JoinRoom(id)
 		}
-		text := ""
-		if err != nil {
-			text = err.Error()
-		}
-		l.Push(lua.LString(text))
+		l.Push(errorString(err))
 		return 1
 	})
-	luaRegister(l, "steamLobbyLeave", func(*lua.LState) int {
-		/*Leave the current Steam lobby.
-		@function steamLobbyLeave*/
-		steam.LeaveLobby()
+	luaRegister(l, "steamRoomLeave", func(*lua.LState) int {
+		/*Leave the current Steam room.
+		@function steamRoomLeave*/
+		steam.LeaveRoom()
 		return 0
+	})
+	luaRegister(l, "steamRoomReady", func(*lua.LState) int {
+		/*Tell the room whether the local player is ready for the next match.
+		@function steamRoomReady
+		@tparam boolean ready*/
+		steam.SetReady(boolArg(l, 1))
+		return 0
+	})
+	luaRegister(l, "steamRoomResult", func(*lua.LState) int {
+		/*Report the result of a match to the room. Only the two players report.
+		@function steamRoomResult
+		@tparam int match Match number.
+		@tparam int winner `1` or `2`, or `0` when nobody won.*/
+		steam.ReportResult(steam.Result{Match: int(numArg(l, 1)), Winner: Clamp(int(numArg(l, 2)), 0, netPlayers)})
+		return 0
+	})
+	luaRegister(l, "steamRoomSearch", func(*lua.LState) int {
+		/*Search public rooms of the same game and version. Use `getSteamRooms` for the results.
+		@function steamRoomSearch
+		@treturn string error Empty when the search was started.*/
+		l.Push(errorString(steam.SearchRooms(roomGame())))
+		return 1
 	})
 	luaRegister(l, "takeSteamInvite", func(*lua.LState) int {
 		/*Get the lobby the player accepted an invite to, once.

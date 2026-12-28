@@ -11,10 +11,12 @@
 #define CALLBACK_CONNECTION_CHANGED 1221
 #define CALLBACK_LOBBY_JOIN_REQUESTED 333
 #define CALLBACK_LOBBY_ENTERED 504
+#define CALLBACK_LOBBY_LIST 510
 #define CALLBACK_LOBBY_KICKED 512
 #define CALLBACK_LOBBY_CREATED 513
 #define CALLBACK_CALL_COMPLETED 703
-#define LOBBY_FRIENDS_ONLY 1
+#define COMPARE_EQUAL 0
+#define DISTANCE_WORLDWIDE 3
 #define ENTER_SUCCESS 1
 #define IDENTITY_STEAM_ID 16
 #define CONFIG_INT32 1
@@ -79,6 +81,10 @@ typedef struct {
 } connection_info;
 
 typedef struct {
+	uint8_t data[512];
+} ping_location;
+
+typedef struct {
 	uint32_t connection;
 	connection_info info;
 	int32_t old_state;
@@ -101,6 +107,10 @@ typedef struct {
 	bool locked;
 	uint32_t response;
 } lobby_entered;
+
+typedef struct {
+	uint32_t count;
+} lobby_list;
 
 typedef struct {
 	int32_t state;
@@ -147,6 +157,10 @@ typedef struct {
 	X(uint64_t, SteamAPI_ISteamUser_GetSteamID, (void *)) \
 	X(void *, SteamAPI_SteamNetworkingUtils_SteamAPI_v004, (void)) \
 	X(void, SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess, (void *)) \
+	X(float, SteamAPI_ISteamNetworkingUtils_GetLocalPingLocation, (void *, ping_location *)) \
+	X(int, SteamAPI_ISteamNetworkingUtils_EstimatePingTimeFromLocalHost, (void *, const ping_location *)) \
+	X(void, SteamAPI_ISteamNetworkingUtils_ConvertPingLocationToString, (void *, const ping_location *, char *, int)) \
+	X(bool, SteamAPI_ISteamNetworkingUtils_ParsePingLocationString, (void *, const char *, ping_location *)) \
 	X(void *, SteamAPI_SteamNetworkingSockets_SteamAPI_v013, (void)) \
 	X(uint32_t, SteamAPI_ISteamNetworkingSockets_CreateListenSocketP2P, (void *, int, int, const config_value *)) \
 	X(uint32_t, SteamAPI_ISteamNetworkingSockets_ConnectP2P, (void *, const identity *, int, int, const config_value *)) \
@@ -165,6 +179,15 @@ typedef struct {
 	X(const char *, SteamAPI_ISteamMatchmaking_GetLobbyData, (void *, uint64_t, const char *)) \
 	X(int, SteamAPI_ISteamMatchmaking_GetNumLobbyMembers, (void *, uint64_t)) \
 	X(uint64_t, SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex, (void *, uint64_t, int)) \
+	X(int, SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit, (void *, uint64_t)) \
+	X(uint64_t, SteamAPI_ISteamMatchmaking_GetLobbyOwner, (void *, uint64_t)) \
+	X(void, SteamAPI_ISteamMatchmaking_SetLobbyMemberData, (void *, uint64_t, const char *, const char *)) \
+	X(const char *, SteamAPI_ISteamMatchmaking_GetLobbyMemberData, (void *, uint64_t, uint64_t, const char *)) \
+	X(void, SteamAPI_ISteamMatchmaking_AddRequestLobbyListStringFilter, (void *, const char *, const char *, int)) \
+	X(void, SteamAPI_ISteamMatchmaking_AddRequestLobbyListDistanceFilter, (void *, int)) \
+	X(void, SteamAPI_ISteamMatchmaking_AddRequestLobbyListResultCountFilter, (void *, int)) \
+	X(uint64_t, SteamAPI_ISteamMatchmaking_RequestLobbyList, (void *)) \
+	X(uint64_t, SteamAPI_ISteamMatchmaking_GetLobbyByIndex, (void *, int)) \
 	X(void *, SteamAPI_SteamFriends_v018, (void)) \
 	X(const char *, SteamAPI_ISteamFriends_GetFriendPersonaName, (void *, uint64_t)) \
 	X(void, SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog, (void *, uint64_t)) \
@@ -274,6 +297,12 @@ static bool read_call(const callback_message *message, steam_event *event) {
 			event->lobby = entered.lobby;
 			event->reason = (int32_t)entered.response;
 		}
+	} else if (completed.id == CALLBACK_LOBBY_LIST) {
+		lobby_list list = {0};
+		SteamAPI_ManualDispatch_GetAPICallResult(pipe_handle, completed.call, &list, sizeof(list), completed.id, &failed);
+		event->kind = EVENT_LOBBY_LIST;
+		event->state = failed ? 0 : (int32_t)list.count;
+		return true;
 	} else {
 		return false;
 	}
@@ -375,8 +404,8 @@ int steam_ping(uint32_t connection) {
 	return status.ping;
 }
 
-uint64_t steam_create_lobby(int size) {
-	return SteamAPI_ISteamMatchmaking_CreateLobby(SteamAPI_SteamMatchmaking_v009(), LOBBY_FRIENDS_ONLY, size);
+uint64_t steam_create_lobby(int type, int size) {
+	return SteamAPI_ISteamMatchmaking_CreateLobby(SteamAPI_SteamMatchmaking_v009(), type, size);
 }
 
 uint64_t steam_join_lobby(uint64_t lobby) {
@@ -401,6 +430,54 @@ int steam_lobby_size(uint64_t lobby) {
 
 uint64_t steam_lobby_member(uint64_t lobby, int index) {
 	return SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex(SteamAPI_SteamMatchmaking_v009(), lobby, index);
+}
+
+int steam_lobby_limit(uint64_t lobby) {
+	return SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit(SteamAPI_SteamMatchmaking_v009(), lobby);
+}
+
+uint64_t steam_lobby_owner(uint64_t lobby) {
+	return SteamAPI_ISteamMatchmaking_GetLobbyOwner(SteamAPI_SteamMatchmaking_v009(), lobby);
+}
+
+void steam_set_member_data(uint64_t lobby, const char *key, const char *value) {
+	SteamAPI_ISteamMatchmaking_SetLobbyMemberData(SteamAPI_SteamMatchmaking_v009(), lobby, key, value);
+}
+
+const char *steam_member_data(uint64_t lobby, uint64_t member, const char *key) {
+	const char *value = SteamAPI_ISteamMatchmaking_GetLobbyMemberData(SteamAPI_SteamMatchmaking_v009(), lobby, member, key);
+	return value ? value : "";
+}
+
+void steam_filter_lobbies(const char *key, const char *value) {
+	SteamAPI_ISteamMatchmaking_AddRequestLobbyListStringFilter(SteamAPI_SteamMatchmaking_v009(), key, value, COMPARE_EQUAL);
+}
+
+uint64_t steam_find_lobbies(int limit) {
+	SteamAPI_ISteamMatchmaking_AddRequestLobbyListDistanceFilter(SteamAPI_SteamMatchmaking_v009(), DISTANCE_WORLDWIDE);
+	SteamAPI_ISteamMatchmaking_AddRequestLobbyListResultCountFilter(SteamAPI_SteamMatchmaking_v009(), limit);
+	return SteamAPI_ISteamMatchmaking_RequestLobbyList(SteamAPI_SteamMatchmaking_v009());
+}
+
+uint64_t steam_found_lobby(int index) {
+	return SteamAPI_ISteamMatchmaking_GetLobbyByIndex(SteamAPI_SteamMatchmaking_v009(), index);
+}
+
+bool steam_ping_location(char *text, int size) {
+	ping_location location;
+	if (SteamAPI_ISteamNetworkingUtils_GetLocalPingLocation(SteamAPI_SteamNetworkingUtils_SteamAPI_v004(), &location) < 0) {
+		return false;
+	}
+	SteamAPI_ISteamNetworkingUtils_ConvertPingLocationToString(SteamAPI_SteamNetworkingUtils_SteamAPI_v004(), &location, text, size);
+	return true;
+}
+
+int steam_estimate_ping(const char *text) {
+	ping_location location;
+	if (!SteamAPI_ISteamNetworkingUtils_ParsePingLocationString(SteamAPI_SteamNetworkingUtils_SteamAPI_v004(), text, &location)) {
+		return -1;
+	}
+	return SteamAPI_ISteamNetworkingUtils_EstimatePingTimeFromLocalHost(SteamAPI_SteamNetworkingUtils_SteamAPI_v004(), &location);
 }
 
 const char *steam_name(uint64_t id) {

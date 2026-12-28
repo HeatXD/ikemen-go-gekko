@@ -70,6 +70,7 @@ func (s *netSegment) decodeRecording() error {
 }
 
 type ReplayFile struct {
+	room               bool
 	segments           []*netSegment
 	watch              *spectator
 	index              int
@@ -91,6 +92,7 @@ func (rf *ReplayFile) useHeader(header *ReplayHeader) error {
 	rf.strictSettings = cloneSyncSettings(header.Strict)
 	rf.hostSettings = cloneSyncSettings(header.Host)
 	rf.contentFingerprint = header.ContentFingerprint
+	rf.room = header.Room
 	return nil
 }
 

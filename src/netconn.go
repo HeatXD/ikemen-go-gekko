@@ -34,6 +34,7 @@ const (
 	msgConfig     = "config"
 	msgSync       = "sync"
 	msgLoaded     = "loaded"
+	msgFinished   = "finished"
 	msgWatch      = "watch"
 	msgHeader     = "header"
 	msgWant       = "want"
@@ -236,6 +237,9 @@ type NetConnection struct {
 	loadedSent     bool
 	loadingStarted time.Time
 	joined         bool
+	room           bool
+	finished       bool
+	left           bool
 	closed         bool
 }
 
@@ -580,6 +584,29 @@ func (nc *NetConnection) Stop() {
 	nc.inputs = netFrame{}
 }
 
+func (nc *NetConnection) Finish() bool {
+	if nc == nil || nc.closed {
+		return true
+	}
+	if !nc.finished {
+		nc.finished = true
+		nc.Stop()
+		if nc.closed {
+			return true
+		}
+		nc.send(nc.remote, netMessage{Kind: msgFinished})
+	}
+	nc.service()
+	for !nc.left {
+		message, ok, err := receiveNetMessage(nc.link, nc.remote)
+		if !ok {
+			break
+		}
+		nc.left = err != nil || message.Kind == msgFinished
+	}
+	return (nc.left || !nc.link.Connected()) && len(nc.link.Peers(netlink.Spectator)) == 0
+}
+
 func (nc *NetConnection) Synchronize(match bool) (err error) {
 	if sys.esc || nc.closed {
 		nc.Close()
@@ -603,6 +630,9 @@ func (nc *NetConnection) Synchronize(match bool) (err error) {
 	if nc.header == nil {
 		if nc.header, err = sys.synchronizeNetplayConfig(nc); err != nil {
 			return err
+		}
+		if nc.header != nil {
+			nc.header.Room = nc.room
 		}
 	}
 	if nc.recording != nil && !nc.headerWritten {
@@ -722,7 +752,7 @@ func (nc *NetConnection) Update() bool {
 	}
 	nc.service()
 	if nc.session == nil {
-		if len(nc.segments) > 0 && !nc.link.Connected() {
+		if len(nc.segments) > 0 && !nc.finished && !nc.link.Connected() {
 			nc.fail(Error("The other player left"))
 		}
 		return !sys.gameEnd

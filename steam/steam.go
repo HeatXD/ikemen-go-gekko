@@ -93,6 +93,7 @@ func Update() {
 				t.events = append(t.events, event)
 			}
 		}
+		lobby.manage()
 	})
 }
 

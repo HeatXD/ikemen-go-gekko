@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"log"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	lua "github.com/yuin/gopher-lua"
 )
 
 const (
@@ -45,6 +48,7 @@ type ReplayHeader struct {
 	Strict             []SyncSetting `json:"strict,omitempty"`
 	Host               []SyncSetting `json:"host,omitempty"`
 	ContentFingerprint string        `json:"content_fingerprint,omitempty"`
+	Room               bool          `json:"room,omitempty"`
 }
 
 type SessionConfigOverride struct {
@@ -652,4 +656,26 @@ func (s *System) beginReplaySession(rf *ReplayFile) error {
 	}
 	log.Printf("Replay strict compatibility check: OK")
 	return s.beginSessionOverride("replay", rf.strictSettings, rf.hostSettings, rf.contentFingerprint)
+}
+
+func roomGame() string {
+	hash := fnv.New64a()
+	if text, err := LoadText(sys.motif.Files.Select); err == nil {
+		hash.Write([]byte(strings.ReplaceAll(text, "\r\n", "\n")))
+	}
+	return fmt.Sprintf("%s-%x", Version, hash.Sum64())
+}
+
+func steamIDString(id uint64) lua.LString {
+	if id == 0 {
+		return ""
+	}
+	return lua.LString(strconv.FormatUint(id, 10))
+}
+
+func errorString(err error) lua.LString {
+	if err == nil {
+		return ""
+	}
+	return lua.LString(err.Error())
 }

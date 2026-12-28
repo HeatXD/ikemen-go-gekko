@@ -8,72 +8,105 @@ import "C"
 
 import (
 	"errors"
+	"sort"
 	"strconv"
+	"time"
 	"unsafe"
+
+	"golang.org/x/exp/slices"
+)
+
+type RoomType int
+
+const (
+	Private RoomType = iota
+	FriendsOnly
+	Public
 )
 
 const (
-	hostKey = "host"
+	gameKey   = "game"
+	nameKey   = "name"
+	pingKey   = "ping"
+	quickKey  = "quick"
+	roomKey   = "room"
+	readyKey  = "ready"
+	resultKey = "result"
 
 	enterNotFound = 2
 	enterDenied   = 3
 	enterFull     = 4
 
-	maxLobbySize = 250
+	maxLobbySize  = 250
+	maxFoundRooms = 50
+	pingTextSize  = 1024
+	manageTime    = 200 * time.Millisecond
 )
 
 type Member struct {
-	ID   uint64
-	Name string
+	ID    uint64
+	Name  string
+	Ready bool
 }
 
-type Lobby struct {
+type Room struct {
 	ID      uint64
-	Host    uint64
+	Owner   uint64
+	Match   int
+	Playing bool
 	Members []Member
 }
 
+type FoundRoom struct {
+	ID      uint64
+	Name    string
+	Members int
+	Limit   int
+	Ping    int
+	Playing bool
+	Quick   bool
+}
+
 type lobbyState struct {
-	id      C.uint64_t
-	call    C.uint64_t
-	hosting bool
-	err     error
-	invite  uint64
+	id        C.uint64_t
+	call      C.uint64_t
+	hosting   bool
+	game      string
+	quick     bool
+	err       error
+	invite    uint64
+	search    C.uint64_t
+	found     []FoundRoom
+	keeper    roomKeeper
+	managed   time.Time
+	announced string
 }
 
 var lobby lobbyState
 
-func CreateLobby(size int) error {
+func CreateRoom(kind RoomType, size int, game string, quick bool) error {
 	if size > maxLobbySize {
 		size = maxLobbySize
 	}
-	return lobby.start(true, func() C.uint64_t { return C.steam_create_lobby(C.int(size)) })
+	return lobby.start(true, func() C.uint64_t {
+		lobby.game, lobby.quick = game, quick
+		return C.steam_create_lobby(C.int(kind), C.int(size))
+	})
 }
 
-func JoinLobby(id uint64) error {
+func JoinRoom(id uint64) error {
 	return lobby.start(false, func() C.uint64_t { return C.steam_join_lobby(C.uint64_t(id)) })
 }
 
-func LeaveLobby() {
+func LeaveRoom() {
 	call(func() { lobby.leave() })
 }
 
-func CurrentLobby() (current Lobby, err error) {
+func CurrentRoom() (current Room, err error) {
 	if !call(func() {
 		err = lobby.err
-		if err != nil || lobby.id == 0 {
-			return
-		}
-		current.ID = uint64(lobby.id)
-		current.Host, _ = strconv.ParseUint(lobby.data(hostKey), 10, 64)
-		present := false
-		for i := 0; i < int(C.steam_lobby_size(lobby.id)); i++ {
-			id := C.steam_lobby_member(lobby.id, C.int(i))
-			current.Members = append(current.Members, Member{uint64(id), C.GoString(C.steam_name(id))})
-			present = present || uint64(id) == current.Host
-		}
-		if current.Host != 0 && !present {
-			err = errors.New("the host left the lobby")
+		if err == nil && lobby.id != 0 {
+			current = lobby.current()
 		}
 	}) {
 		err = ErrNotRunning
@@ -81,7 +114,52 @@ func CurrentLobby() (current Lobby, err error) {
 	return current, err
 }
 
-func InviteToLobby() (opened bool) {
+func SetReady(ready bool) {
+	call(func() {
+		if lobby.id == 0 {
+			return
+		}
+		value := ""
+		if ready {
+			value = strconv.Itoa(decodeRoom(lobbyData(lobby.id, roomKey)).match + 1)
+		}
+		setMemberData(lobby.id, readyKey, value)
+	})
+}
+
+func ReportResult(result Result) {
+	call(func() {
+		if lobby.id != 0 {
+			setMemberData(lobby.id, resultKey, result.encode())
+		}
+	})
+}
+
+func SearchRooms(game string) error {
+	var err error
+	if !call(func() {
+		if lobby.search != 0 {
+			return
+		}
+		key, value := C.CString(gameKey), C.CString(game)
+		defer C.free(unsafe.Pointer(key))
+		defer C.free(unsafe.Pointer(value))
+		C.steam_filter_lobbies(key, value)
+		if lobby.search = C.steam_find_lobbies(maxFoundRooms); lobby.search == 0 {
+			err = errors.New("Steam did not accept the search")
+		}
+	}) {
+		return ErrNotRunning
+	}
+	return err
+}
+
+func FoundRooms() (rooms []FoundRoom, searching bool) {
+	call(func() { rooms, searching = slices.Clone(lobby.found), lobby.search != 0 })
+	return rooms, searching
+}
+
+func InviteToRoom() (opened bool) {
 	call(func() { opened = lobby.id != 0 && bool(C.steam_invite(lobby.id)) })
 	return opened
 }
@@ -109,7 +187,7 @@ func (s *lobbyState) start(hosting bool, request func() C.uint64_t) error {
 		s.leave()
 		s.hosting = hosting
 		if s.call = request(); s.call == 0 {
-			err = errors.New("Steam did not accept the lobby request")
+			err = errors.New("Steam did not accept the room request")
 		}
 	}) {
 		return ErrNotRunning
@@ -122,16 +200,23 @@ func (s *lobbyState) leave() {
 		C.steam_leave_lobby(s.id)
 	}
 	s.id, s.call, s.err = 0, 0, nil
+	s.keeper = roomKeeper{}
+	s.announced = ""
 }
 
 func (s *lobbyState) handle(event *C.steam_event) {
 	switch event.kind {
 	case C.EVENT_INVITE:
 		s.invite = uint64(event.lobby)
+	case C.EVENT_LOBBY_LIST:
+		if s.search != 0 && s.search == event.call {
+			s.search = 0
+			s.found = findRooms(int(event.state))
+		}
 	case C.EVENT_LOBBY_CLOSED:
 		if s.id != 0 && s.id == event.lobby {
 			s.id = 0
-			s.err = errors.New("the connection to the lobby was lost")
+			s.err = errors.New("the connection to the room was lost")
 		}
 	case C.EVENT_LOBBY_ENTERED:
 		if s.call == 0 || s.call != event.call {
@@ -140,7 +225,12 @@ func (s *lobbyState) handle(event *C.steam_event) {
 		}
 		s.id, s.call = event.lobby, 0
 		if s.hosting {
-			s.setData(hostKey, strconv.FormatUint(uint64(C.steam_id()), 10))
+			setLobbyData(s.id, gameKey, s.game)
+			if s.quick {
+				setLobbyData(s.id, quickKey, "1")
+			}
+			s.managed = time.Time{}
+			s.manage()
 		}
 	case C.EVENT_LOBBY_FAILED:
 		if s.call != 0 && s.call == event.call {
@@ -150,29 +240,136 @@ func (s *lobbyState) handle(event *C.steam_event) {
 	}
 }
 
+func (s *lobbyState) manage() {
+	if s.id == 0 || time.Since(s.managed) < manageTime {
+		return
+	}
+	s.managed = time.Now()
+	me := C.steam_id()
+	if C.steam_lobby_owner(s.id) != me {
+		s.keeper = roomKeeper{}
+		s.announced = ""
+		return
+	}
+	if s.announced == "" {
+		var text [pingTextSize]C.char
+		if C.steam_ping_location(&text[0], pingTextSize) {
+			s.announced = C.GoString(&text[0])
+			setLobbyData(s.id, pingKey, s.announced)
+		}
+		if name := C.GoString(C.steam_name(me)); lobbyData(s.id, nameKey) != name {
+			setLobbyData(s.id, nameKey, name)
+		}
+	}
+	var members []seat
+	for _, id := range lobbyMembers(s.id) {
+		ready, _ := strconv.Atoi(memberData(s.id, id, readyKey))
+		members = append(members, seat{uint64(id), ready, decodeResult(memberData(s.id, id, resultKey))})
+	}
+	before := lobbyData(s.id, roomKey)
+	if after := s.keeper.update(decodeRoom(before), members, time.Now()).encode(); after != before {
+		setLobbyData(s.id, roomKey, after)
+	}
+}
+
+func (s *lobbyState) current() Room {
+	state := decodeRoom(lobbyData(s.id, roomKey))
+	current := Room{
+		ID:      uint64(s.id),
+		Owner:   uint64(C.steam_lobby_owner(s.id)),
+		Match:   state.match,
+		Playing: state.playing,
+	}
+	ids := lobbyMembers(s.id)
+	members := make([]seat, len(ids))
+	for i, id := range ids {
+		members[i].id = uint64(id)
+	}
+	if !state.playing {
+		state.queue = state.seats(members)
+	}
+	for _, id := range state.queue {
+		current.Members = append(current.Members, Member{
+			ID:    id,
+			Name:  C.GoString(C.steam_name(C.uint64_t(id))),
+			Ready: memberData(s.id, C.uint64_t(id), readyKey) == strconv.Itoa(state.match+1),
+		})
+	}
+	return current
+}
+
+func findRooms(count int) (rooms []FoundRoom) {
+	for i := 0; i < count; i++ {
+		id := C.steam_found_lobby(C.int(i))
+		if id == 0 {
+			continue
+		}
+		location := C.CString(lobbyData(id, pingKey))
+		rooms = append(rooms, FoundRoom{
+			ID:      uint64(id),
+			Name:    lobbyData(id, nameKey),
+			Members: int(C.steam_lobby_size(id)),
+			Limit:   int(C.steam_lobby_limit(id)),
+			Ping:    int(C.steam_estimate_ping(location)),
+			Playing: decodeRoom(lobbyData(id, roomKey)).playing,
+			Quick:   lobbyData(id, quickKey) != "",
+		})
+		C.free(unsafe.Pointer(location))
+	}
+	sort.SliceStable(rooms, func(i, j int) bool { return pingOrder(rooms[i].Ping) < pingOrder(rooms[j].Ping) })
+	return rooms
+}
+
+func pingOrder(ping int) int {
+	if ping < 0 {
+		return 1 << 20
+	}
+	return ping
+}
+
 func lobbyError(hosting bool, reason int) error {
 	switch {
 	case hosting:
-		return errors.New("cannot create a lobby")
+		return errors.New("cannot create a room")
 	case reason == enterNotFound:
-		return errors.New("the lobby no longer exists")
+		return errors.New("the room no longer exists")
 	case reason == enterDenied:
-		return errors.New("the lobby is not open to you")
+		return errors.New("the room is not open to you")
 	case reason == enterFull:
-		return errors.New("the lobby is full")
+		return errors.New("the room is full")
 	}
-	return errors.New("cannot join the lobby")
+	return errors.New("cannot join the room")
 }
 
-func (s *lobbyState) data(key string) string {
+func lobbyMembers(id C.uint64_t) (members []C.uint64_t) {
+	for i := 0; i < int(C.steam_lobby_size(id)); i++ {
+		members = append(members, C.steam_lobby_member(id, C.int(i)))
+	}
+	return members
+}
+
+func lobbyData(id C.uint64_t, key string) string {
 	name := C.CString(key)
 	defer C.free(unsafe.Pointer(name))
-	return C.GoString(C.steam_lobby_data(s.id, name))
+	return C.GoString(C.steam_lobby_data(id, name))
 }
 
-func (s *lobbyState) setData(key, value string) {
+func setLobbyData(id C.uint64_t, key, value string) {
 	name, text := C.CString(key), C.CString(value)
 	defer C.free(unsafe.Pointer(name))
 	defer C.free(unsafe.Pointer(text))
-	C.steam_set_lobby_data(s.id, name, text)
+	C.steam_set_lobby_data(id, name, text)
+}
+
+func memberData(id, member C.uint64_t, key string) string {
+	name := C.CString(key)
+	defer C.free(unsafe.Pointer(name))
+	return C.GoString(C.steam_member_data(id, member, name))
+}
+
+func setMemberData(id C.uint64_t, key, value string) {
+	name, text := C.CString(key), C.CString(value)
+	defer C.free(unsafe.Pointer(name))
+	defer C.free(unsafe.Pointer(text))
+	C.steam_set_member_data(id, name, text)
 }

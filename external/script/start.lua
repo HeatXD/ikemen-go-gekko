@@ -1756,6 +1756,9 @@ function start.f_game(common)
 	end
 	local winner = -1
 	winner, start.challenger = game()
+	if winner >= 0 then
+		main.roomWinner = winner
+	end
 	if gameOption('Debug.DumpLuaTables') then
 		main.f_printTable(getGameStats(), 'debug/t_gameStats.txt')
 	end
@@ -1861,6 +1864,7 @@ function start.f_selectMode()
 				end
 				start.exit = start.exit or main.exitSelect or not main.selectMenu[1]
 			end
+			start.exit = start.exit or (main.roomSession and main.roomWinner ~= nil)
 			if start.exit then
 				bgReset(motif[main.background].BGDef)
 				fadeInInit(motif[main.group].fadein.FadeData)

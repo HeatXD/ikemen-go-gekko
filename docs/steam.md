@@ -10,17 +10,31 @@ Steam support is optional. Without the Steam library next to the game, nothing c
 3. While developing, put your app ID in a `steam_appid.txt` next to the game. Do not ship that file.
    A game started from Steam does not need it.
 
-## Lobbies
+## Rooms
 
-When Steam is available, the network menu gets a "Host on Steam" item. It opens a lobby that friends
-can join from an invite or from the Steam friends list. The first friend plays, the next ones watch.
-Accepting an invite works from the menus, during offline matches, and when the game is not running yet.
+When Steam is available, the network menu gets three more items:
 
-Screenpacks can place and name the item with `menu.itemname.<menu>.steamhost`, and change the texts with
-`connecting.steamhost.text`, `connecting.steaminvite.text` and `connecting.steamjoin.text` in `[Title Info]`.
+- **Quick match** joins the nearest player who is waiting for an opponent, or waits for one.
+- **Find room** lists the public rooms of the same game and version, with their size and estimated ping.
+- **Host on Steam** opens a room for everyone, for friends only, or for invited players only.
 
-Scripts can use `steamLobbyCreate`, `steamLobbyJoin`, `steamLobbyInvite`, `steamLobbyLeave`,
-`getSteamLobby` and `takeSteamInvite`.
+The first two players in a room play when both are ready. The others watch, and can join during a match.
+The winner stays and the next in line replaces the loser. Quitting a match counts as losing it. When
+others are waiting, a player who is not ready within 30 seconds moves to the back of the line.
+
+Friends can join from an invite or from the Steam friends list. Accepting an invite works from the
+menus, during offline matches, and when the game is not running yet. The number of players in a room is
+2 plus `Spectators` in `save/config.ini`.
+
+Games are told apart by their version and their `select.def`, so rooms of other games that share an app
+ID are not listed.
+
+Screenpacks can place and name the items with `menu.itemname.<menu>.steamquick`, `steamfind` and
+`steamhost`. The font and texts of the room screens are the `connecting` parameters in `[Title Info]`.
+
+Scripts can use `steamRoomSearch`, `getSteamRooms`, `steamRoomCreate`, `steamRoomJoin`, `getSteamRoom`,
+`steamRoomReady`, `steamRoomResult`, `steamRoomInvite`, `steamRoomLeave` and `takeSteamInvite`. The room
+screens are in `external/script/rooms.lua`.
 
 ## Direct connections
 
