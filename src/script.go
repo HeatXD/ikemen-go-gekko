@@ -3258,7 +3258,7 @@ func systemScriptInit(l *lua.LState) {
 		/*Get network and rollback statistics of the running match.
 		@function getNetStats
 		@treturn table|nil stats `ping`, `avgPing`, `jitter`, `kbSent`, `kbReceived`,
-		  `framesAhead`, `rollbacks`, `lastRollback`, `maxRollback`, `avgRollback`,
+		  `framesAhead`, `tickRate`, `rollbacks`, `lastRollback`, `maxRollback`, `avgRollback`,
 		  `stalls` and `spectators`, or `nil` outside of a netplay match.*/
 		stats, ok := sys.rollback.stats()
 		if !ok {
@@ -3273,6 +3273,7 @@ func systemScriptInit(l *lua.LState) {
 			"kbSent":       stats.network.KBSent,
 			"kbReceived":   stats.network.KBReceived,
 			"framesAhead":  stats.framesAhead,
+			"tickRate":     float32(stats.tickRate),
 			"rollbacks":    float32(stats.rollback.Count),
 			"lastRollback": float32(stats.rollback.LastFrames),
 			"maxRollback":  float32(stats.rollback.MaxFrames),

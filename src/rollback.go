@@ -24,8 +24,9 @@ const (
 	rewindInterval      = 120
 	replaySeekFrames    = 300
 	noFrame             = math.MaxInt32
-	pacingThreshold     = 0.5
-	pacingSlowdown      = 1.016
+	dilationPerFrame    = 0.01
+	maxDilation         = 0.03
+	framesAheadDeadZone = 0.5
 	rollbackLogEntries  = 90
 	catchUpBudget       = 12 * time.Millisecond
 	fuzzHoldFrames      = 12
@@ -79,6 +80,7 @@ type RollbackSession struct {
 	inRollback   bool
 	rewinding    bool
 	framesAhead  float32
+	dilation     float64
 	speed        float32
 	paused       bool
 	replayDesync bool
@@ -204,11 +206,21 @@ func (rs *RollbackSystem) finish() {
 }
 
 func (rs *RollbackSystem) frameDuration() time.Duration {
-	duration := time.Second / 60
-	if r := rs.session; r != nil && r.nc != nil && r.framesAhead > pacingThreshold {
-		duration = time.Duration(float64(duration) * pacingSlowdown)
+	return time.Duration(float64(time.Second) / rs.session.tickRate())
+}
+
+func (r *RollbackSession) tickRate() float64 {
+	return 60 * (1 - r.dilation)
+}
+
+func (r *RollbackSession) dilateTime() {
+	r.framesAhead = r.game.FramesAhead()
+	ahead := float64(r.framesAhead)
+	if math.Abs(ahead) < framesAheadDeadZone {
+		r.dilation = 0
+		return
 	}
-	return duration
+	r.dilation = math.Max(-maxDilation, math.Min(ahead*dilationPerFrame, maxDilation))
 }
 
 func (r *RollbackSession) abort() {
@@ -244,6 +256,7 @@ func (r *RollbackSession) ended() bool {
 }
 
 func (r *RollbackSession) advanceNetplay() bool {
+	r.dilateTime()
 	input := readLocalInput(r.nc.reader, 0)
 	r.game.AddLocalInput(r.nc.localPlayer(), input.encode())
 	if !r.nc.started && time.Since(r.nc.opened) >= time.Duration(sys.cfg.Netplay.SyncTimeout)*time.Millisecond {
@@ -266,7 +279,6 @@ func (r *RollbackSession) advanceNetplay() bool {
 	if !r.nc.link.Connected() {
 		return r.stopNetplay(r.nc.disconnectError(1 - r.nc.localPlayer()))
 	}
-	r.framesAhead = r.game.FramesAhead()
 	window := Clamp(r.config.PredictionWindow, 0, maxPredictionWindow)
 	r.nc.confirmed = r.lastFrame - window - 1
 	r.nc.service()
@@ -706,6 +718,7 @@ type matchStats struct {
 	network     gekko.NetworkStats
 	rollback    gekko.RollbackStats
 	framesAhead float32
+	tickRate    float64
 	spectators  int
 }
 
@@ -720,6 +733,7 @@ func (rs *RollbackSystem) stats() (matchStats, bool) {
 			network:     r.game.NetworkStats(1 - r.nc.localPlayer()),
 			rollback:    r.game.RollbackStats(),
 			framesAhead: r.framesAhead,
+			tickRate:    r.tickRate(),
 			spectators:  len(r.nc.link.Peers(netlink.Spectator)),
 		}
 	}
@@ -739,7 +753,7 @@ func (rs *RollbackSystem) statusLines() (lines []string) {
 	if stats, ok := rs.stats(); ok && sys.cfg.Netplay.ShowStats {
 		lines = append(lines,
 			fmt.Sprintf("Ping %.0fms  Jitter %.0fms  Up %.1fkB/s  Down %.1fkB/s", stats.network.AvgPing, stats.network.Jitter, stats.network.KBSent, stats.network.KBReceived),
-			fmt.Sprintf("Rollback %d  Avg %.1f  Max %d  Ahead %.1f  Stalls %d  Spectators %d", stats.rollback.LastFrames, stats.rollback.AvgFrames, stats.rollback.MaxFrames, stats.framesAhead, stats.rollback.Stalls, stats.spectators))
+			fmt.Sprintf("Rollback %d  Avg %.1f  Max %d  Ahead %.1f at %.1f Hz  Stalls %d  Spectators %d", stats.rollback.LastFrames, stats.rollback.AvgFrames, stats.rollback.MaxFrames, stats.framesAhead, stats.tickRate, stats.rollback.Stalls, stats.spectators))
 	}
 	if p := rs.playback(); p != nil && (sys.cfg.Netplay.ShowStats || p.playbackSpeed() != 1 || time.Now().Before(p.statsUntil)) {
 		state := fmt.Sprintf("%gx", p.playbackSpeed())
