@@ -1745,6 +1745,12 @@ function start.f_matchPersistence()
 	return start.p[1].numChars
 end
 
+local function saveQuitter()
+	if main.roomSession and not esc() then
+		main.roomQuitter = getLastInputController()
+	end
+end
+
 --start game
 function start.f_game(common)
 	clearColor(0, 0, 0)
@@ -2843,6 +2849,7 @@ function start.f_selectScreen()
 		for side = 1, 2 do
 			for _, v in ipairs(start.p[side].t_selCmd) do
 				if not start.escFlag and (esc() or (not start.p[side].inPalMenu and getInput(v.cmd, motif.select_info.cancel.key))) then
+					saveQuitter()
 					sndPlay(motif.Snd, motif.select_info.cancel.snd[1], motif.select_info.cancel.snd[2])
 					fadeOutInit(motif.select_info.fadeout.FadeData)
 					fadeOutStarted = true
@@ -3087,6 +3094,7 @@ function start.f_teamMenu(side, t)
 		end
 		--Exit during team menu
 		if not start.escFlag and (esc() or getInput(-1, motif.select_info.cancel.key)) then
+			saveQuitter()
 			esc(false)
 			sndPlay(motif.Snd, motif.select_info.cancel.snd[1], motif.select_info.cancel.snd[2])
 			fadeOutInit(motif.select_info.fadeout.FadeData)
@@ -4302,6 +4310,7 @@ function start.f_selectVersus(active, t_orderSelect, loadStartArg)
 		end
 		--frame transition
 		if not escFlag and (esc() or getInput(-1, motif.vs_screen.cancel.key)) then
+			saveQuitter()
 			esc(false)
 			if bgLoading and loadStarted then
 				loadCancel()

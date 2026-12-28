@@ -6,7 +6,8 @@ Steam support is optional. Without the Steam library next to the game, nothing c
 
 1. Download the [Steamworks SDK](https://partner.steamgames.com/downloads/list) (1.65 is tested).
 2. Copy the library for your platform from `sdk/redistributable_bin` next to the game:
-   `win64/steam_api64.dll`, `linux64/libsteam_api.so` or `osx/libsteam_api.dylib`.
+   `win64/steam_api64.dll`, `linux64/libsteam_api.so` or `osx/libsteam_api.dylib`. On a Mac, "next to
+   the game" is the folder that holds the app, or `Contents/Frameworks` inside it.
 3. While developing, put your app ID in a `steam_appid.txt` next to the game. Do not ship that file.
    A game started from Steam does not need it.
 
@@ -24,10 +25,10 @@ others are waiting, a player who is not ready within 30 seconds moves to the bac
 
 Friends can join from an invite or from the Steam friends list. Accepting an invite works from the
 menus, during offline matches, and when the game is not running yet. The number of players in a room is
-2 plus `Spectators` in `save/config.ini`.
+2 plus `Spectators` in the `save/config.ini` of the player who opened it.
 
 Games are told apart by their version and their `select.def`, so rooms of other games that share an app
-ID are not listed.
+ID are not listed, and an invite to a room of another version shows an error.
 
 Screenpacks can place and name the items with `menu.itemname.<menu>.steamquick`, `steamfind` and
 `steamhost`. The font and texts of the room screens are the `connecting` parameters in `[Title Info]`.

@@ -24,7 +24,8 @@ local function fitText(txt, width)
 		return txt
 	end
 	while txt ~= '' and textImgGetTextWidth(params.TextSpriteData, txt .. '...') * params.scale[1] > width do
-		txt = txt:gsub('[^\128-\191][\128-\191]*$', '')
+		local shorter = txt:gsub('[^\128-\191][\128-\191]*$', '')
+		txt = shorter ~= txt and shorter or ''
 	end
 	return txt .. '...'
 end
@@ -136,13 +137,14 @@ end
 
 local function playMatch(room, seat)
 	local opponent = room.members[1]
-	local connected, _, err
+	local connected, _, err, cancel
 	main.f_default()
 	main.roomWinner = nil
+	main.roomQuitter = nil
 	if seat == 1 then
-		connected, _, err = main.f_connect('steam', room.members[2].name, false, room.match)
+		connected, _, err, cancel = main.f_connect('steam', room.members[2].name, false, room.match)
 	else
-		connected, _, err = main.f_connect('steam:' .. opponent.id, opponent.name, seat > 2, room.match)
+		connected, _, err, cancel = main.f_connect('steam:' .. opponent.id, opponent.name, seat > 2, room.match)
 	end
 	if connected then
 		main.replayActive = seat > 2
@@ -161,7 +163,9 @@ local function playMatch(room, seat)
 	if seat <= 2 then
 		local winner = main.roomWinner
 		if not connected then
-			winner = 0
+			winner = cancel and 3 - seat or 0
+		elseif winner == nil and main.roomQuitter ~= nil then
+			winner = 3 - main.roomQuitter
 		elseif winner == nil then
 			winner = err == '' and 3 - seat or seat
 		end
@@ -228,12 +232,12 @@ function rooms.enter(options)
 		if own then
 			return steamRoomCreate(options.type, options.quick)
 		end
-		return steamRoomJoin(id)
+		return steamRoomJoin(id, options.quick)
 	end
 	local err = join(options.id)
 	while true do
 		local invite = takeSteamInvite()
-		if invite ~= '' then
+		if invite ~= '' and invite ~= id and invite ~= getSteamRoom().id then
 			options = {type = 'friends'}
 			err = join(invite)
 		end
@@ -270,7 +274,7 @@ function rooms.enter(options)
 			end
 			entered = true
 			timer = timer + 1
-			if options.quick and #room.members == 1 and lastMatch == nil then
+			if options.quick and #room.members == 1 then
 				if timer % searchInterval == 0 then
 					steamRoomSearch()
 					found = true
@@ -279,6 +283,8 @@ function rooms.enter(options)
 				if better ~= nil then
 					err = join(better)
 				end
+			else
+				found = false
 			end
 			local actions = {}
 			if room.playing then
@@ -334,6 +340,9 @@ end
 function rooms.host()
 	local item = 1
 	while true do
+		if rooms.acceptInvite() then
+			return
+		end
 		item = moveCursor(item, #types)
 		local rows = {}
 		for i, v in ipairs(types) do
@@ -365,8 +374,11 @@ function rooms.find()
 	main.f_waitForPreloads(true)
 	local selected, timer, loaded = nil, 0, false
 	local visible = 12
-	local message = steamRoomSearch()
+	local message, failure = steamRoomSearch(), ''
 	while true do
+		if rooms.acceptInvite() then
+			return
+		end
 		local found, searching = getSteamRooms()
 		loaded = loaded or not searching
 		if not loaded then
@@ -385,20 +397,21 @@ function rooms.find()
 		for i = first, math.min(#found, first + visible - 1) do
 			table.insert(rows, roomRow(found[i], i, first, i == item))
 		end
-		local footer = message
+		local footer = failure ~= '' and failure or message
 		if footer == '' and #found == 0 then
 			footer = label(loaded and 'roomnone' or 'roomsearch')
 		end
 		draw(label('roomfind'), rows, footer)
 		timer = timer + 1
 		if timer % searchInterval == 0 then
-			message = steamRoomSearch()
+			message, failure = steamRoomSearch(), ''
 		end
 		if cancelled() then
 			return
 		elseif selected ~= nil and confirmed() then
-			message = rooms.enter({type = 'public', id = selected})
-			timer = searchInterval - 1
+			failure = rooms.enter({type = 'public', id = selected})
+			message = steamRoomSearch()
+			timer = 0
 		end
 	end
 end
@@ -408,6 +421,9 @@ function rooms.quick()
 	local err = steamRoomSearch()
 	local found, searching = {}, true
 	while err == '' and searching do
+		if rooms.acceptInvite() then
+			return
+		end
 		draw(label('roomquick'), {}, label('roomsearch'))
 		if cancelled() then
 			return

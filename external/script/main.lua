@@ -1209,6 +1209,10 @@ if gameOption('Debug.DumpLuaTables') then main.f_printTable(motif, "debug/loadMo
 loadFightScreen()
 main.f_loadingRefresh()
 
+function main.f_hasInvite()
+	return not main.syncedMenu and hasSteamInvite()
+end
+
 local function showSessionWarning()
 	local text = getSessionWarning()
 	if text == nil or text == '' then
@@ -1231,7 +1235,7 @@ function main.f_warning(text, sec, background, overlay, titleData, textData, can
 	resetKey()
 	esc(false)
 	while true do
-		if esc() or getInput(-1, sec.menu.cancel.key) then
+		if esc() or main.f_hasInvite() or getInput(-1, sec.menu.cancel.key) then
 			esc(false)
 			sndPlay(motif.Snd, cancel_snd[1], cancel_snd[2])
 			ret = false
@@ -1267,7 +1271,7 @@ function main.f_drawInput(textData, text, sec, background, overlay, defaultInput
 	local input = defaultInput or ''
 	resetKey()
 	while true do
-		if esc() then
+		if esc() or main.f_hasInvite() then
 			input = ''
 			break
 		end
@@ -3201,7 +3205,7 @@ function main.f_replay()
 			playBgm({source = "motif.title", interrupt = true})
 			main.close = false
 			break
-		elseif esc() or getInput(-1, motif[main.group].menu.cancel.key) or (t[item].itemname == 'back' and getInput(-1, motif[main.group].menu.done.key)) then
+		elseif esc() or main.f_hasInvite() or getInput(-1, motif[main.group].menu.cancel.key) or (t[item].itemname == 'back' and getInput(-1, motif[main.group].menu.done.key)) then
 			sndPlay(motif.Snd, motif.replay_info.cancel.snd[1], motif.replay_info.cancel.snd[2])
 			fadeOutInit(motif.replay_info.fadeout.FadeData)
 			main.close = true
@@ -3262,7 +3266,7 @@ function main.f_drawConnecting(txt)
 	refresh()
 end
 
--- Returns whether the connection succeeded, whether it failed because the host is full, and the error.
+-- Returns whether the connection succeeded, whether it failed because the host is full, the error, and whether the player cancelled it.
 function main.f_connect(server, str, watch, roomMatch)
 	if watch then
 		if not enterSpectate(server) then
@@ -3280,7 +3284,8 @@ function main.f_connect(server, str, watch, roomMatch)
 			timer = timer + 1
 			ended = not room.playing or room.match ~= roomMatch or timer > 30 * 60
 		end
-		if err ~= '' or ended or esc() or getInput(-1, motif.title_info.menu.cancel.key) then
+		local cancel = esc() or getInput(-1, motif.title_info.menu.cancel.key)
+		if err ~= '' or ended or cancel or roomMatch == nil and main.f_hasInvite() then
 			sndPlay(motif.Snd, motif.title_info.cancel.snd[1], motif.title_info.cancel.snd[2])
 			exitNetPlay()
 			exitReplay()
@@ -3290,7 +3295,7 @@ function main.f_connect(server, str, watch, roomMatch)
 				getSessionWarning()
 				main.f_warning(err, motif[main.group], motif[main.background])
 			end
-			return false, full, err
+			return false, full, err, cancel
 		end
 		local txt = string.format(motif.title_info.connecting.text.default, str)
 		if server == 'steam' or server:match('^steam:') then

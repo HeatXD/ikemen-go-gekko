@@ -1340,7 +1340,7 @@ function options.f_createMenu(tbl, bool_main)
 					playBgm({source = "motif.title", interrupt = true})
 					main.close = false
 					break
-				elseif esc() or getInput(-1, motif.option_info.menu.cancel.key) then
+				elseif esc() or main.f_hasInvite() or getInput(-1, motif.option_info.menu.cancel.key) then
 					sndPlay(motif.Snd, motif.option_info.cancel.snd[1], motif.option_info.cancel.snd[2])
 					if bool_main then
 						if options.modified then
@@ -2019,7 +2019,7 @@ function options.f_keyCfg(cfgType, controller, bg, skipClear)
 	-- Config all / single-button capture
 	if captureActive then
 		-- esc while capturing (cancel)
-		if esc() --[[or getInput(-1, motif.option_info.menu.cancel.key)]] then
+		if esc() or main.f_hasInvite() --[[or getInput(-1, motif.option_info.menu.cancel.key)]] then
 			sndPlay(motif.Snd, motif.option_info.cancel.snd[1], motif.option_info.cancel.snd[2])
 			esc(false)
 			for i = 1, gameOption('Config.Players') do
@@ -2143,7 +2143,7 @@ function options.f_keyCfg(cfgType, controller, bg, skipClear)
 	else
 		key = getKey()
 		--back
-		if esc() or getInput(-1, motif.option_info.menu.cancel.key) or (t[item].itemname == 'page' and (side == 1 or gameOption('Config.Players') <= 2) and getInput(-1, motif.option_info.keymenu.done.key)) then
+		if esc() or main.f_hasInvite() or getInput(-1, motif.option_info.menu.cancel.key) or (t[item].itemname == 'page' and (side == 1 or gameOption('Config.Players') <= 2) and getInput(-1, motif.option_info.keymenu.done.key)) then
 			if t_conflict[joyNum] then
 				if not main.f_warning(motif.warning_info.text.text.keys, motif.option_info, motif.optionbgdef) then
 					for i = 1, gameOption('Config.Players') do
