@@ -3270,6 +3270,89 @@ func systemScriptInit(l *lua.LState) {
 		l.Push(lua.LString(id))
 		return 1
 	})
+	luaRegister(l, "getSteamLobby", func(*lua.LState) int {
+		/*Get the current Steam lobby.
+		@function getSteamLobby
+		@treturn table lobby `id` and `host` (Steam IDs, empty until known), and `members`,
+		  a list of tables with `id` and `name`.
+		@treturn string error Empty when there is no error.*/
+		lobby, err := steam.CurrentLobby()
+		id := func(value uint64) lua.LString {
+			if value == 0 {
+				return ""
+			}
+			return lua.LString(strconv.FormatUint(value, 10))
+		}
+		members := l.NewTable()
+		for _, member := range lobby.Members {
+			entry := l.NewTable()
+			entry.RawSetString("id", id(member.ID))
+			entry.RawSetString("name", lua.LString(member.Name))
+			members.Append(entry)
+		}
+		tbl := l.NewTable()
+		tbl.RawSetString("id", id(lobby.ID))
+		tbl.RawSetString("host", id(lobby.Host))
+		tbl.RawSetString("members", members)
+		text := ""
+		if err != nil {
+			text = err.Error()
+		}
+		l.Push(tbl)
+		l.Push(lua.LString(text))
+		return 2
+	})
+	luaRegister(l, "steamLobbyCreate", func(*lua.LState) int {
+		/*Create a Steam lobby that friends can join, with room for both players and all spectators.
+		@function steamLobbyCreate
+		@treturn string error Empty when the request was sent. Use `getSteamLobby` to follow it.*/
+		text := ""
+		if err := steam.CreateLobby(netPlayers + sys.cfg.Netplay.Spectators); err != nil {
+			text = err.Error()
+		}
+		l.Push(lua.LString(text))
+		return 1
+	})
+	luaRegister(l, "steamLobbyInvite", func(*lua.LState) int {
+		/*Open the Steam window to invite friends to the current lobby.
+		@function steamLobbyInvite
+		@treturn boolean opened `false` when there is no lobby or the Steam overlay is off.*/
+		l.Push(lua.LBool(steam.InviteToLobby()))
+		return 1
+	})
+	luaRegister(l, "steamLobbyJoin", func(*lua.LState) int {
+		/*Join a Steam lobby.
+		@function steamLobbyJoin
+		@tparam string id Lobby ID.
+		@treturn string error Empty when the request was sent. Use `getSteamLobby` to follow it.*/
+		id, err := strconv.ParseUint(strArg(l, 1), 10, 64)
+		if err == nil {
+			err = steam.JoinLobby(id)
+		}
+		text := ""
+		if err != nil {
+			text = err.Error()
+		}
+		l.Push(lua.LString(text))
+		return 1
+	})
+	luaRegister(l, "steamLobbyLeave", func(*lua.LState) int {
+		/*Leave the current Steam lobby.
+		@function steamLobbyLeave*/
+		steam.LeaveLobby()
+		return 0
+	})
+	luaRegister(l, "takeSteamInvite", func(*lua.LState) int {
+		/*Get the lobby the player accepted an invite to, once.
+		@function takeSteamInvite
+		@treturn string id Lobby ID, or an empty string.*/
+		id := ""
+		if value := steam.TakeInvite(); value != 0 {
+			id = strconv.FormatUint(value, 10)
+		}
+		l.Push(lua.LString(id))
+		return 1
+	})
 	luaRegister(l, "getNetStats", func(*lua.LState) int {
 		/*Get network and rollback statistics of the running match.
 		@function getNetStats

@@ -798,6 +798,9 @@ func (s *System) eventUpdate() bool {
 		v.Activate = false
 	}
 	s.window.pollEvents()
+	if s.gameMode != "" && !s.netplay() && steam.HasInvite() {
+		s.esc = true
+	}
 	s.gameEnd = s.window.shouldClose()
 	return !s.gameEnd
 }
@@ -1658,7 +1661,7 @@ func (s *System) usesRollbackMatch() bool {
 
 func (s *System) escExit() bool {
 	return s.esc && (!s.sel.gameParams.PauseMenu || !s.cfg.Config.EscOpensMenu ||
-		(s.motif.AttractMode.Enabled && s.credits == 0))
+		(!s.netplay() && steam.HasInvite()) || (s.motif.AttractMode.Enabled && s.credits == 0))
 }
 
 func (s *System) matchOver() bool {

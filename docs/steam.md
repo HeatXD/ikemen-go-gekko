@@ -10,7 +10,19 @@ Steam support is optional. Without the Steam library next to the game, nothing c
 3. While developing, put your app ID in a `steam_appid.txt` next to the game. Do not ship that file.
    A game started from Steam does not need it.
 
-## Playing
+## Lobbies
+
+When Steam is available, the network menu gets a "Host on Steam" item. It opens a lobby that friends
+can join from an invite or from the Steam friends list. The first friend plays, the next ones watch.
+Accepting an invite works from the menus, during offline matches, and when the game is not running yet.
+
+Screenpacks can place and name the item with `menu.itemname.<menu>.steamhost`, and change the texts with
+`connecting.steamhost.text`, `connecting.steaminvite.text` and `connecting.steamjoin.text` in `[Title Info]`.
+
+Scripts can use `steamLobbyCreate`, `steamLobbyJoin`, `steamLobbyInvite`, `steamLobbyLeave`,
+`getSteamLobby` and `takeSteamInvite`.
+
+## Direct connections
 
 Players connect through Steam, so nobody has to forward a port.
 

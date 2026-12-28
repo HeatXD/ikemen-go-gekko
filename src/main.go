@@ -230,6 +230,13 @@ func processCommandLine() {
 		rDotSuffix := regexp.MustCompile(`^\.[A-Za-z][A-Za-z0-9]*$`)
 		for i := 0; i < len(rawArgs); i++ {
 			a := rawArgs[i]
+			if a == "+connect_lobby" && i+1 < len(rawArgs) {
+				if id, err := strconv.ParseUint(rawArgs[i+1], 10, 64); err == nil {
+					steam.SetInvite(id)
+				}
+				i++
+				continue
+			}
 			if rPnum.MatchString(a) && i+1 < len(rawArgs) && rDotSuffix.MatchString(rawArgs[i+1]) {
 				args = append(args, a+rawArgs[i+1])
 				i++

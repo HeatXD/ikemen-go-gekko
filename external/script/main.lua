@@ -1879,7 +1879,9 @@ local function enterSyncedNetplayMenu()
 	main.f_menuSnap(motif[main.group])
 	main.f_menuItemBgAnimReset(motif[main.group])
 	fadeInInit(motif[main.group].fadein.FadeData)
+	main.syncedMenu = true
 	main.menu.submenu.server.loop()
+	main.syncedMenu = false
 end
 
 local function isValidIp(address)
@@ -2270,20 +2272,7 @@ main.t_itemname = {
 		local doneSnd = motif[main.group].cursor.done.snd.serverconnect or motif[main.group].cursor.done.snd.default
 		sndPlay(motif.Snd, doneSnd[1], doneSnd[2])
 		hook.run("main.t_itemname", t, item)
-		local address = gameOption('Netplay.IP.' .. t[item].itemname:gsub('^ip_', ''))
-		local connected, full = main.f_connect(address, t[item].displayname)
-		if full then
-			connected = main.f_connect(address, t[item].displayname, true)
-			main.replayActive = connected
-		end
-		if connected and synchronize() then
-			enterSyncedNetplayMenu()
-		end
-		main.replayActive = false
-		replayStop()
-		exitNetPlay()
-		exitReplay()
-		showSessionWarning()
+		main.f_joinHost(gameOption('Netplay.IP.' .. t[item].itemname:gsub('^ip_', '')), t[item].displayname)
 		return nil
 	end,
 	--SERVER WATCH
@@ -2327,6 +2316,29 @@ main.t_itemname = {
 			exitNetPlay()
 			exitReplay()
 		end
+		showSessionWarning()
+		return nil
+	end,
+	--STEAM HOST
+	['steamhost'] = function(t, item)
+		main.f_waitForPreloads(true)
+		local doneSnd = motif[main.group].cursor.done.snd.steamhost or motif[main.group].cursor.done.snd.default
+		sndPlay(motif.Snd, doneSnd[1], doneSnd[2])
+		hook.run("main.t_itemname", t, item)
+		local err = steamLobbyCreate()
+		if err ~= '' then
+			main.f_warning(err, motif[main.group], motif[main.background])
+			return nil
+		end
+		if main.f_connect('steam', '') then
+			if synchronize() then
+				enterSyncedNetplayMenu()
+			end
+			replayStop()
+			exitNetPlay()
+			exitReplay()
+		end
+		steamLobbyLeave()
 		showSessionWarning()
 		return nil
 	end,
@@ -2765,6 +2777,9 @@ function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)
 				main.f_unlock(false)
 				t = main.f_hiddenItems(tbl.items)
 				main.menu.f = nil
+			elseif main.f_acceptSteamInvite() then
+				demoFrameCounter = 0
+				introWaitCycles = 0
 			else
 				if bool_main then
 					main.f_demo()
@@ -2934,13 +2949,21 @@ function main.f_start()
 	main.menu.loop = main.f_createMenu(main.menu, true, main.group == 'title_info', main.group == 'title_info', false)
 	local w = main.f_menuWindow(motif[main.group].menu)
 	local t_pos = {} --for storing current main.menu table position
+	local t_menu = {}
 	local t_skipGroup = {}
 	local lastNum = 0
 	local bonusUpper = true
+	local steamDeclared = false
+	for _, suffix in ipairs(motif[main.group].menu.itemname_order) do
+		steamDeclared = steamDeclared or suffix:match('steamhost$') ~= nil
+	end
 	for i, suffix in ipairs(motif[main.group].menu.itemname_order) do
 		for j, c in ipairs(main.f_strsplit('_', suffix)) do --split using "_" delimiter
 			--exceptions for expanding the menu table
-			if motif[main.group].menu.itemname[suffix] == '' and c ~= 'server' then --items and groups without displayname are skipped
+			if c == 'steamhost' and getSteamID() == '' then --skip hosting through Steam when it is not available
+				t_skipGroup[c] = true
+				break
+			elseif motif[main.group].menu.itemname[suffix] == '' and c ~= 'server' then --items and groups without displayname are skipped
 				t_skipGroup[c] = true
 				break
 			elseif t_skipGroup[c] then --named item but inside a group without displayname
@@ -2972,6 +2995,7 @@ function main.f_start()
 				t_pos = main.menu.submenu[c]
 				t_pos.name = c
 			else --following strings
+				t_menu = t_pos
 				if t_pos.submenu[c] == nil then
 					t_pos.submenu[c] = {title = main.f_itemnameUpper(motif[main.group].menu.itemname[suffix], motif[main.group].menu.title.uppercase), submenu = {}, items = {}}
 					t_pos.submenu[c].loop = main.f_createMenu(t_pos.submenu[c], false, false, true, c == 'serverjoin')
@@ -2988,6 +3012,14 @@ function main.f_start()
 				end
 			end
 			lastNum = j
+			--add hosting through Steam if the motif does not declare it
+			if c == 'serverhost' and getSteamID() ~= '' and not steamDeclared then
+				table.insert(suffix == c and main.menu.items or t_menu.items, {
+					itemname = 'steamhost',
+					displayname = main.f_itemnameUpper('Host on Steam', motif[main.group].menu.itemname[suffix] == motif[main.group].menu.itemname[suffix]:upper()),
+					paramname = suffix:gsub('serverhost$', 'steamhost'),
+				})
+			end
 			--add bonus character names to bonusgames submenu
 			if suffix:match('bonusgames_back$') and c == 'bonusgames' then --j == main.f_countSubstring(suffix, '_') then
 				for k = 1, #main.t_bonusChars do
@@ -3183,6 +3215,74 @@ function main.f_replay()
 	end
 end
 
+function main.f_joinHost(address, name)
+	local connected, full = main.f_connect(address, name)
+	if full then
+		connected = main.f_connect(address, name, true)
+		main.replayActive = connected
+	end
+	if connected and synchronize() then
+		enterSyncedNetplayMenu()
+	end
+	main.replayActive = false
+	replayStop()
+	exitNetPlay()
+	exitReplay()
+	showSessionWarning()
+end
+
+-- Joins the Steam lobby of an accepted invite, returns false if there is none
+function main.f_acceptSteamInvite()
+	local id = not main.syncedMenu and takeSteamInvite() or ''
+	if id == '' then
+		return false
+	end
+	main.f_waitForPreloads(true)
+	main.f_default()
+	local err = steamLobbyJoin(id)
+	local lobby = {host = ''}
+	while err == '' and lobby.host == '' do
+		if esc() or getInput(-1, motif.title_info.menu.cancel.key) then
+			sndPlay(motif.Snd, motif.title_info.cancel.snd[1], motif.title_info.cancel.snd[2])
+			esc(false)
+			steamLobbyLeave()
+			return true
+		end
+		main.f_drawConnecting(string.format(motif.title_info.connecting.text.steamjoin, ''))
+		lobby, err = getSteamLobby()
+	end
+	if err ~= '' then
+		main.f_warning(err, motif[main.group], motif[main.background])
+	else
+		local name = ''
+		for _, member in ipairs(lobby.members) do
+			if member.id == lobby.host then
+				name = member.name
+			end
+		end
+		main.f_joinHost('steam:' .. lobby.host, name)
+	end
+	steamLobbyLeave()
+	main.f_default()
+	return true
+end
+
+function main.f_drawConnecting(txt)
+	--draw clearcolor
+	clearColor(motif[main.background].bgclearcolor[1], motif[main.background].bgclearcolor[2], motif[main.background].bgclearcolor[3])
+	--draw layerno = 0 backgrounds
+	bgDraw(motif[main.background].BGDef, 0)
+	--draw overlay
+	rectDraw(motif.title_info.connecting.overlay.RectData)
+	--draw text
+	textImgReset(motif.title_info.connecting.TextSpriteData)
+	textImgSetText(motif.title_info.connecting.TextSpriteData, txt)
+	textImgDraw(motif.title_info.connecting.TextSpriteData)
+	--draw layerno = 1 backgrounds
+	bgDraw(motif[main.background].BGDef, 1)
+	refresh()
+end
+
 -- Returns whether the connection succeeded, and whether it failed because the host is full
 function main.f_connect(server, str, watch)
 	if watch then
@@ -3192,8 +3292,17 @@ function main.f_connect(server, str, watch)
 	elseif not enterNetPlay(server) then
 		return false
 	end
+	local steamText = 'steamhost'
 	while not connected() do
 		local err, full = getConnectionError()
+		local lobby
+		if server == 'steam' then
+			local lobbyErr
+			lobby, lobbyErr = getSteamLobby()
+			if err == '' then
+				err = lobbyErr
+			end
+		end
 		if err ~= '' or esc() or getInput(-1, motif.title_info.menu.cancel.key) then
 			sndPlay(motif.Snd, motif.title_info.cancel.snd[1], motif.title_info.cancel.snd[2])
 			exitNetPlay()
@@ -3206,23 +3315,22 @@ function main.f_connect(server, str, watch)
 			end
 			return false, full
 		end
-		--draw clearcolor
-		clearColor(motif[main.background].bgclearcolor[1], motif[main.background].bgclearcolor[2], motif[main.background].bgclearcolor[3])
-		--draw layerno = 0 backgrounds
-		bgDraw(motif[main.background].BGDef, 0)
-		--draw overlay
-		rectDraw(motif.title_info.connecting.overlay.RectData)
-		--draw text
 		local txt = string.format(motif.title_info.connecting.text.default, str)
-		if server ~= '' then
+		if lobby ~= nil then
+			if lobby.id ~= '' and getInput(-1, motif.title_info.menu.done.key) and not steamLobbyInvite() then
+				steamText = 'steaminvite'
+			end
+			local names = {}
+			for _, member in ipairs(lobby.members) do
+				table.insert(names, member.name)
+			end
+			txt = string.format(motif.title_info.connecting.text[steamText], table.concat(names, ', '))
+		elseif server:match('^steam:') then
+			txt = string.format(motif.title_info.connecting.text.steamjoin, str)
+		elseif server ~= '' then
 			txt = string.format(motif.title_info.connecting.text.join, server, str)
 		end
-		textImgReset(motif.title_info.connecting.TextSpriteData)
-		textImgSetText(motif.title_info.connecting.TextSpriteData, txt)
-		textImgDraw(motif.title_info.connecting.TextSpriteData)
-		--draw layerno = 1 backgrounds
-		bgDraw(motif[main.background].BGDef, 1)
-		refresh()
+		main.f_drawConnecting(txt)
 	end
 	if watch then
 		return true

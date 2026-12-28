@@ -9,6 +9,13 @@
 #endif
 
 #define CALLBACK_CONNECTION_CHANGED 1221
+#define CALLBACK_LOBBY_JOIN_REQUESTED 333
+#define CALLBACK_LOBBY_ENTERED 504
+#define CALLBACK_LOBBY_KICKED 512
+#define CALLBACK_LOBBY_CREATED 513
+#define CALLBACK_CALL_COMPLETED 703
+#define LOBBY_FRIENDS_ONLY 1
+#define ENTER_SUCCESS 1
 #define IDENTITY_STEAM_ID 16
 #define CONFIG_INT32 1
 #define CONFIG_SEND_BUFFER_SIZE 9
@@ -78,6 +85,24 @@ typedef struct {
 } connection_changed;
 
 typedef struct {
+	uint64_t call;
+	int32_t id;
+	uint32_t size;
+} call_completed;
+
+typedef struct {
+	int32_t result;
+	uint64_t lobby;
+} lobby_created;
+
+typedef struct {
+	uint64_t lobby;
+	uint32_t permissions;
+	bool locked;
+	uint32_t response;
+} lobby_entered;
+
+typedef struct {
 	int32_t state;
 	int32_t ping;
 	float quality_local;
@@ -117,6 +142,7 @@ typedef struct {
 	X(void, SteamAPI_ManualDispatch_RunFrame, (int32_t)) \
 	X(bool, SteamAPI_ManualDispatch_GetNextCallback, (int32_t, callback_message *)) \
 	X(void, SteamAPI_ManualDispatch_FreeLastCallback, (int32_t)) \
+	X(bool, SteamAPI_ManualDispatch_GetAPICallResult, (int32_t, uint64_t, void *, int, int, bool *)) \
 	X(void *, SteamAPI_SteamUser_v023, (void)) \
 	X(uint64_t, SteamAPI_ISteamUser_GetSteamID, (void *)) \
 	X(void *, SteamAPI_SteamNetworkingUtils_SteamAPI_v004, (void)) \
@@ -130,7 +156,20 @@ typedef struct {
 	X(int, SteamAPI_ISteamNetworkingSockets_SendMessageToConnection, (void *, uint32_t, const void *, uint32_t, int, int64_t *)) \
 	X(int, SteamAPI_ISteamNetworkingSockets_ReceiveMessagesOnConnection, (void *, uint32_t, network_message **, int)) \
 	X(int, SteamAPI_ISteamNetworkingSockets_GetConnectionRealTimeStatus, (void *, uint32_t, connection_status *, int, void *)) \
-	X(void, SteamAPI_SteamNetworkingMessage_t_Release, (network_message *))
+	X(void, SteamAPI_SteamNetworkingMessage_t_Release, (network_message *)) \
+	X(void *, SteamAPI_SteamMatchmaking_v009, (void)) \
+	X(uint64_t, SteamAPI_ISteamMatchmaking_CreateLobby, (void *, int, int)) \
+	X(uint64_t, SteamAPI_ISteamMatchmaking_JoinLobby, (void *, uint64_t)) \
+	X(void, SteamAPI_ISteamMatchmaking_LeaveLobby, (void *, uint64_t)) \
+	X(bool, SteamAPI_ISteamMatchmaking_SetLobbyData, (void *, uint64_t, const char *, const char *)) \
+	X(const char *, SteamAPI_ISteamMatchmaking_GetLobbyData, (void *, uint64_t, const char *)) \
+	X(int, SteamAPI_ISteamMatchmaking_GetNumLobbyMembers, (void *, uint64_t)) \
+	X(uint64_t, SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex, (void *, uint64_t, int)) \
+	X(void *, SteamAPI_SteamFriends_v018, (void)) \
+	X(const char *, SteamAPI_ISteamFriends_GetFriendPersonaName, (void *, uint64_t)) \
+	X(void, SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog, (void *, uint64_t)) \
+	X(void *, SteamAPI_SteamUtils_v011, (void)) \
+	X(bool, SteamAPI_ISteamUtils_IsOverlayEnabled, (void *))
 
 #define DECLARE(result, name, arguments) static result(*name) arguments;
 FUNCTIONS(DECLARE)
@@ -198,18 +237,77 @@ void steam_update(void) {
 	SteamAPI_ManualDispatch_RunFrame(pipe_handle);
 }
 
+static bool read_connection(const callback_message *message, steam_event *event) {
+	connection_changed changed;
+	if (message->size < (int32_t)sizeof(changed)) {
+		return false;
+	}
+	memcpy(&changed, message->data, sizeof(changed));
+	event->kind = EVENT_CONNECTION;
+	event->connection = changed.connection;
+	event->listener = changed.info.listener;
+	event->state = changed.info.state;
+	event->reason = changed.info.reason;
+	return true;
+}
+
+static bool read_call(const callback_message *message, steam_event *event) {
+	call_completed completed;
+	if (message->size < (int32_t)sizeof(completed)) {
+		return false;
+	}
+	memcpy(&completed, message->data, sizeof(completed));
+	bool failed = false;
+	bool success = false;
+	event->call = completed.call;
+	event->reason = 0;
+	if (completed.id == CALLBACK_LOBBY_CREATED) {
+		lobby_created created = {0};
+		if (SteamAPI_ManualDispatch_GetAPICallResult(pipe_handle, completed.call, &created, sizeof(created), completed.id, &failed) && !failed) {
+			success = created.result == RESULT_OK;
+			event->lobby = created.lobby;
+		}
+	} else if (completed.id == CALLBACK_LOBBY_ENTERED) {
+		lobby_entered entered = {0};
+		if (SteamAPI_ManualDispatch_GetAPICallResult(pipe_handle, completed.call, &entered, sizeof(entered), completed.id, &failed) && !failed) {
+			success = entered.response == ENTER_SUCCESS;
+			event->lobby = entered.lobby;
+			event->reason = (int32_t)entered.response;
+		}
+	} else {
+		return false;
+	}
+	event->kind = success ? EVENT_LOBBY_ENTERED : EVENT_LOBBY_FAILED;
+	return true;
+}
+
+static bool read_lobby(const callback_message *message, int32_t kind, steam_event *event) {
+	if (message->size < (int32_t)sizeof(event->lobby)) {
+		return false;
+	}
+	memcpy(&event->lobby, message->data, sizeof(event->lobby));
+	event->kind = kind;
+	return true;
+}
+
+static bool read_event(const callback_message *message, steam_event *event) {
+	switch (message->id) {
+	case CALLBACK_CONNECTION_CHANGED:
+		return read_connection(message, event);
+	case CALLBACK_CALL_COMPLETED:
+		return read_call(message, event);
+	case CALLBACK_LOBBY_KICKED:
+		return read_lobby(message, EVENT_LOBBY_CLOSED, event);
+	case CALLBACK_LOBBY_JOIN_REQUESTED:
+		return read_lobby(message, EVENT_INVITE, event);
+	}
+	return false;
+}
+
 bool steam_next_event(steam_event *event) {
 	callback_message message;
 	while (SteamAPI_ManualDispatch_GetNextCallback(pipe_handle, &message)) {
-		bool found = message.id == CALLBACK_CONNECTION_CHANGED && message.size >= (int32_t)sizeof(connection_changed);
-		if (found) {
-			connection_changed changed;
-			memcpy(&changed, message.data, sizeof(changed));
-			event->connection = changed.connection;
-			event->listener = changed.info.listener;
-			event->state = changed.info.state;
-			event->reason = changed.info.reason;
-		}
+		bool found = read_event(&message, event);
 		SteamAPI_ManualDispatch_FreeLastCallback(pipe_handle);
 		if (found) {
 			return true;
@@ -275,4 +373,44 @@ int steam_ping(uint32_t connection) {
 		return 0;
 	}
 	return status.ping;
+}
+
+uint64_t steam_create_lobby(int size) {
+	return SteamAPI_ISteamMatchmaking_CreateLobby(SteamAPI_SteamMatchmaking_v009(), LOBBY_FRIENDS_ONLY, size);
+}
+
+uint64_t steam_join_lobby(uint64_t lobby) {
+	return SteamAPI_ISteamMatchmaking_JoinLobby(SteamAPI_SteamMatchmaking_v009(), lobby);
+}
+
+void steam_leave_lobby(uint64_t lobby) {
+	SteamAPI_ISteamMatchmaking_LeaveLobby(SteamAPI_SteamMatchmaking_v009(), lobby);
+}
+
+void steam_set_lobby_data(uint64_t lobby, const char *key, const char *value) {
+	SteamAPI_ISteamMatchmaking_SetLobbyData(SteamAPI_SteamMatchmaking_v009(), lobby, key, value);
+}
+
+const char *steam_lobby_data(uint64_t lobby, const char *key) {
+	return SteamAPI_ISteamMatchmaking_GetLobbyData(SteamAPI_SteamMatchmaking_v009(), lobby, key);
+}
+
+int steam_lobby_size(uint64_t lobby) {
+	return SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(SteamAPI_SteamMatchmaking_v009(), lobby);
+}
+
+uint64_t steam_lobby_member(uint64_t lobby, int index) {
+	return SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex(SteamAPI_SteamMatchmaking_v009(), lobby, index);
+}
+
+const char *steam_name(uint64_t id) {
+	return SteamAPI_ISteamFriends_GetFriendPersonaName(SteamAPI_SteamFriends_v018(), id);
+}
+
+bool steam_invite(uint64_t lobby) {
+	if (!SteamAPI_ISteamUtils_IsOverlayEnabled(SteamAPI_SteamUtils_v011())) {
+		return false;
+	}
+	SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog(SteamAPI_SteamFriends_v018(), lobby);
+	return true;
 }

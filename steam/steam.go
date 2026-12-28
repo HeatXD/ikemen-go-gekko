@@ -81,6 +81,10 @@ func Update() {
 		C.steam_update()
 		var event C.steam_event
 		for C.steam_next_event(&event) {
+			if event.kind != C.EVENT_CONNECTION {
+				lobby.handle(&event)
+				continue
+			}
 			t := connections[event.connection]
 			if t == nil {
 				t = listeners[event.listener]

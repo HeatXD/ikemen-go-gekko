@@ -2,11 +2,22 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+enum {
+	EVENT_CONNECTION,
+	EVENT_LOBBY_ENTERED,
+	EVENT_LOBBY_FAILED,
+	EVENT_LOBBY_CLOSED,
+	EVENT_INVITE,
+};
+
 typedef struct {
+	int32_t kind;
 	uint32_t connection;
 	uint32_t listener;
 	int32_t state;
 	int32_t reason;
+	uint64_t call;
+	uint64_t lobby;
 } steam_event;
 
 typedef struct {
@@ -31,3 +42,13 @@ bool steam_send(uint32_t connection, const void *data, uint32_t size, bool relia
 bool steam_receive(uint32_t connection, steam_message *message);
 void steam_release(steam_message *message);
 int steam_ping(uint32_t connection);
+
+uint64_t steam_create_lobby(int size);
+uint64_t steam_join_lobby(uint64_t lobby);
+void steam_leave_lobby(uint64_t lobby);
+void steam_set_lobby_data(uint64_t lobby, const char *key, const char *value);
+const char *steam_lobby_data(uint64_t lobby, const char *key);
+int steam_lobby_size(uint64_t lobby);
+uint64_t steam_lobby_member(uint64_t lobby, int index);
+const char *steam_name(uint64_t id);
+bool steam_invite(uint64_t lobby);
