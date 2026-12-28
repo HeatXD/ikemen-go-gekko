@@ -6797,7 +6797,7 @@ func (r *Renderer_VK) ReleaseModelPipeline() {
 
 func (r *Renderer_VK) ReadPixels(data []uint8, width, height int) {
 	//Make sure the rendering is finished
-	vk.WaitForFences(r.device, 1, r.fences[:1], vk.True, 10*1000*1000*1000)
+	vk.QueueWaitIdle(r.queue)
 	cmd := r.BeginSingleTimeCommands()
 
 	// Create intermediate image with optimal tiling for blitting
