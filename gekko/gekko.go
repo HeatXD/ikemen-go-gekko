@@ -6,6 +6,8 @@ package gekko
 #cgo CPPFLAGS: -I${SRCDIR}/../thirdparty/GekkoNet/GekkoLib/include/private
 #cgo CPPFLAGS: -I${SRCDIR}/../thirdparty/GekkoNet/GekkoLib/thirdparty
 #cgo CXXFLAGS: -std=c++20 -O2 -w
+#cgo windows LDFLAGS: -static-libstdc++ -static-libgcc -l:libstdc++.a -l:libwinpthread.a
+#cgo android LDFLAGS: -static-libstdc++
 #include <stdlib.h>
 #include "bridge.h"
 */
