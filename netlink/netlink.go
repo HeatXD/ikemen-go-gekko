@@ -79,6 +79,7 @@ type Link struct {
 	mu            sync.Mutex
 	host          *C.ENetHost
 	hosting       bool
+	seated        bool
 	role          Role
 	maxSpectators int
 	remote        C.ENetAddress
@@ -249,6 +250,10 @@ func (l *Link) handleDisconnect(from *C.ENetPeer, reason uint32) {
 		}
 		return
 	}
+	if l.hosting && p.role == Player && !l.seated {
+		delete(l.peers, p.id)
+		return
+	}
 	p.enet = nil
 }
 
@@ -355,7 +360,9 @@ func (l *Link) Connected() bool {
 	if l.hosting {
 		id = GuestID
 	}
-	return l.connectedPeer(id) != nil
+	connected := l.connectedPeer(id) != nil
+	l.seated = l.seated || connected
+	return connected
 }
 
 func (l *Link) Peers(role Role) []byte {
