@@ -506,6 +506,9 @@ func (nc *NetConnection) fail(err error) {
 	if sys.sessionWarning == "" {
 		sys.sessionWarning = err.Error()
 	}
+	if !nc.closed {
+		log.Printf("Netplay session ended: %v", err)
+	}
 	sys.esc = true
 	nc.Close()
 }

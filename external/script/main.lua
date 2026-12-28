@@ -1180,6 +1180,16 @@ function main.f_commandLine()
 	if flags['-log'] ~= nil then
 		main.f_printTable(getGameStats().Matches[matchNo()], flags['-log'])
 	end
+	replayStop()
+	exitNetPlay()
+	exitReplay()
+	local warning = getSessionWarning()
+	if warning ~= nil and warning ~= '' then
+		print(warning)
+		if loadMotif then
+			main.f_warning(warning, motif[main.group], motif[main.background])
+		end
+	end
 	os.exit()
 end
 
