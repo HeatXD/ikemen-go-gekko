@@ -3018,6 +3018,16 @@ func (s *System) action() {
 	return
 }
 
+func (s *System) runShortcuts() {
+	for _, v := range s.shortcutScripts {
+		if v.Activate {
+			if err := s.luaLState.DoString(v.Script); err != nil {
+				s.luaLState.RaiseError("Error executing Lua code: %s\n%v", v.Script, err.Error())
+			}
+		}
+	}
+}
+
 func (s *System) runLuaChunk(source string) error {
 	chunk := s.luaChunks[source]
 	if chunk == nil {
@@ -4124,13 +4134,7 @@ func (s *System) runMatch() (reload bool) {
 	for s.keepMatchRunning() {
 		s.frameStepFlag = false
 
-		for _, v := range s.shortcutScripts {
-			if v.Activate {
-				if err := s.luaLState.DoString(v.Script); err != nil {
-					s.luaLState.RaiseError("Error executing Lua code: %s\n%v", v.Script, err.Error())
-				}
-			}
-		}
+		s.runShortcuts()
 
 		// Save/load state
 		// TODO: Confirm at which exact point rollback does its own save/restore and match that

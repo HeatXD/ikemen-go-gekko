@@ -112,6 +112,9 @@ func (rs *RollbackSystem) hijackRunMatch() bool {
 			rs.session.abort()
 			break
 		}
+		if rs.playback() != nil {
+			sys.runShortcuts()
+		}
 	}
 	rs.finish()
 	return false
@@ -539,7 +542,7 @@ func (rs *RollbackSystem) playbackKey(key Key) bool {
 		return false
 	}
 	switch key {
-	case StringToKeyLUT["SPACE"]:
+	case StringToKeyLUT["SPACE"], StringToKeyLUT["PAUSE"]:
 		r.setPaused(!r.paused)
 	case StringToKeyLUT["LEFT"]:
 		r.skip(-replaySeekFrames)
@@ -552,7 +555,7 @@ func (rs *RollbackSystem) playbackKey(key Key) bool {
 	case StringToKeyLUT["COMMA"]:
 		r.setPaused(true)
 		r.skip(-1)
-	case StringToKeyLUT["PERIOD"]:
+	case StringToKeyLUT["PERIOD"], StringToKeyLUT["SCROLLLOCK"]:
 		r.setPaused(true)
 		r.skip(1)
 	default:
