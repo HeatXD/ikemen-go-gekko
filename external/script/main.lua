@@ -3199,7 +3199,12 @@ function main.f_connect(server, str, watch)
 			exitNetPlay()
 			exitReplay()
 			esc(false)
-			return false, full and not watch
+			full = full and not watch
+			if err ~= '' and not full then
+				getSessionWarning()
+				main.f_warning(err, motif[main.group], motif[main.background])
+			end
+			return false, full
 		end
 		--draw clearcolor
 		clearColor(motif[main.background].bgclearcolor[1], motif[main.background].bgclearcolor[2], motif[main.background].bgclearcolor[3])
