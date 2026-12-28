@@ -86,4 +86,6 @@ build/winres/
 *.syso
 *.exe
 *.dll
+libsteam_api.*
+steam_appid.txt
 external/script/version

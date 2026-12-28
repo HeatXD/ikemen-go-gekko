@@ -21,6 +21,7 @@ import (
 	"github.com/gopxl/beep/v2"
 
 	//glfont "github.com/ikemen-engine/glfont"
+	"github.com/ikemen-engine/Ikemen-GO/steam"
 	lua "github.com/yuin/gopher-lua"
 )
 
@@ -533,6 +534,7 @@ func (s *System) shutdown() {
 	} else if s.netConnection != nil {
 		s.netConnection.Close()
 	}
+	steam.Stop()
 	gfx.Close()
 	s.window.Close()
 	if speaker != nil {
@@ -859,6 +861,7 @@ func (s *System) await(fps int) bool {
 	}
 
 	s.runMainThreadTask()
+	steam.Update()
 
 	now := time.Now()
 	if s.replayFile != nil && s.replayFile.catchingUp() {

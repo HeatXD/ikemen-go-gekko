@@ -35,6 +35,9 @@ These instructions are for those interested in developing the Ikemen GO engine i
 For setup and platform-specific steps, see [BUILDING.md](./BUILDING.md).
 It covers Windows, Linux, macOS, and Android.
 
+### Steam
+Games can optionally use Steam for netplay, see [docs/steam.md](docs/steam.md).
+
 ### Debugging
 In order to run the compiled Ikemen GO executable, you will need to download the [engine dependencies](https://github.com/ikemen-engine/Ikemen-GO-Screenpack) and unpack them into the Ikemen-GO source directory. After that, you can use [Goland](https://www.jetbrains.com/go/) or [Visual Studio Code](https://code.visualstudio.com/) to debug.
 

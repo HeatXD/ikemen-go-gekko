@@ -1,0 +1,278 @@
+#include "steam.h"
+#include <stdio.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+#define CALLBACK_CONNECTION_CHANGED 1221
+#define IDENTITY_STEAM_ID 16
+#define CONFIG_INT32 1
+#define CONFIG_SEND_BUFFER_SIZE 9
+#define SEND_BUFFER_SIZE (4 * 1024 * 1024)
+#define SEND_NO_NAGLE 1
+#define SEND_RELIABLE 8
+#define RESULT_OK 1
+
+#pragma pack(push, 1)
+typedef struct {
+	int32_t type;
+	int32_t size;
+	union {
+		uint64_t steam_id;
+		uint8_t raw[128];
+	};
+} identity;
+
+typedef struct {
+	uint8_t ip[16];
+	uint16_t port;
+} ip_address;
+#pragma pack(pop)
+
+typedef struct {
+	int32_t option;
+	int32_t type;
+	union {
+		int32_t int32;
+		int64_t int64;
+		void *pointer;
+	};
+} config_value;
+
+#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
+#pragma pack(push, 4)
+#else
+#pragma pack(push, 8)
+#endif
+typedef struct {
+	int32_t user;
+	int32_t id;
+	uint8_t *data;
+	int32_t size;
+} callback_message;
+
+typedef struct {
+	identity remote;
+	int64_t user_data;
+	uint32_t listener;
+	ip_address address;
+	uint16_t pad;
+	uint32_t remote_pop;
+	uint32_t relay_pop;
+	int32_t state;
+	int32_t reason;
+	char debug[128];
+	char description[128];
+	int32_t flags;
+	uint32_t reserved[63];
+} connection_info;
+
+typedef struct {
+	uint32_t connection;
+	connection_info info;
+	int32_t old_state;
+} connection_changed;
+
+typedef struct {
+	int32_t state;
+	int32_t ping;
+	float quality_local;
+	float quality_remote;
+	float out_packets;
+	float out_bytes;
+	float in_packets;
+	float in_bytes;
+	int32_t send_rate;
+	int32_t pending_unreliable;
+	int32_t pending_reliable;
+	int32_t unacked_reliable;
+	int64_t queue_time;
+	uint32_t reserved[16];
+} connection_status;
+
+typedef struct {
+	void *data;
+	int32_t size;
+	uint32_t connection;
+	identity peer;
+	int64_t connection_user_data;
+	int64_t received;
+	int64_t number;
+	void *free_data;
+	void *release;
+	int32_t channel;
+	int32_t flags;
+} network_message;
+#pragma pack(pop)
+
+#define FUNCTIONS(X) \
+	X(int, SteamAPI_InitFlat, (char *)) \
+	X(void, SteamAPI_Shutdown, (void)) \
+	X(int32_t, SteamAPI_GetHSteamPipe, (void)) \
+	X(void, SteamAPI_ManualDispatch_Init, (void)) \
+	X(void, SteamAPI_ManualDispatch_RunFrame, (int32_t)) \
+	X(bool, SteamAPI_ManualDispatch_GetNextCallback, (int32_t, callback_message *)) \
+	X(void, SteamAPI_ManualDispatch_FreeLastCallback, (int32_t)) \
+	X(void *, SteamAPI_SteamUser_v023, (void)) \
+	X(uint64_t, SteamAPI_ISteamUser_GetSteamID, (void *)) \
+	X(void *, SteamAPI_SteamNetworkingUtils_SteamAPI_v004, (void)) \
+	X(void, SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess, (void *)) \
+	X(void *, SteamAPI_SteamNetworkingSockets_SteamAPI_v013, (void)) \
+	X(uint32_t, SteamAPI_ISteamNetworkingSockets_CreateListenSocketP2P, (void *, int, int, const config_value *)) \
+	X(uint32_t, SteamAPI_ISteamNetworkingSockets_ConnectP2P, (void *, const identity *, int, int, const config_value *)) \
+	X(int, SteamAPI_ISteamNetworkingSockets_AcceptConnection, (void *, uint32_t)) \
+	X(bool, SteamAPI_ISteamNetworkingSockets_CloseConnection, (void *, uint32_t, int, const char *, bool)) \
+	X(bool, SteamAPI_ISteamNetworkingSockets_CloseListenSocket, (void *, uint32_t)) \
+	X(int, SteamAPI_ISteamNetworkingSockets_SendMessageToConnection, (void *, uint32_t, const void *, uint32_t, int, int64_t *)) \
+	X(int, SteamAPI_ISteamNetworkingSockets_ReceiveMessagesOnConnection, (void *, uint32_t, network_message **, int)) \
+	X(int, SteamAPI_ISteamNetworkingSockets_GetConnectionRealTimeStatus, (void *, uint32_t, connection_status *, int, void *)) \
+	X(void, SteamAPI_SteamNetworkingMessage_t_Release, (network_message *))
+
+#define DECLARE(result, name, arguments) static result(*name) arguments;
+FUNCTIONS(DECLARE)
+
+static void *sockets;
+static int32_t pipe_handle;
+
+static void *open_library(const char *path) {
+#ifdef _WIN32
+	wchar_t wide[32768];
+	if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, 32768)) {
+		return NULL;
+	}
+	return (void *)LoadLibraryW(wide);
+#else
+	return dlopen(path, RTLD_NOW | RTLD_LOCAL);
+#endif
+}
+
+static void *find_symbol(void *library, const char *name) {
+#ifdef _WIN32
+	return (void *)GetProcAddress((HMODULE)library, name);
+#else
+	return dlsym(library, name);
+#endif
+}
+
+bool steam_start(const char *path, char *error) {
+	void *library = open_library(path);
+	if (!library) {
+		snprintf(error, 1024, "cannot load %s", path);
+		return false;
+	}
+#define LOAD(result, name, arguments) \
+	*(void **)&name = find_symbol(library, #name); \
+	if (!name) { \
+		snprintf(error, 1024, "this Steamworks SDK version has no %s", #name); \
+		return false; \
+	}
+	FUNCTIONS(LOAD)
+	if (SteamAPI_InitFlat(error) != 0) {
+		return false;
+	}
+	SteamAPI_ManualDispatch_Init();
+	pipe_handle = SteamAPI_GetHSteamPipe();
+	sockets = SteamAPI_SteamNetworkingSockets_SteamAPI_v013();
+	if (!sockets) {
+		snprintf(error, 1024, "Steam networking is not available");
+		SteamAPI_Shutdown();
+		return false;
+	}
+	SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess(SteamAPI_SteamNetworkingUtils_SteamAPI_v004());
+	return true;
+}
+
+void steam_stop(void) {
+	SteamAPI_Shutdown();
+}
+
+uint64_t steam_id(void) {
+	return SteamAPI_ISteamUser_GetSteamID(SteamAPI_SteamUser_v023());
+}
+
+void steam_update(void) {
+	SteamAPI_ManualDispatch_RunFrame(pipe_handle);
+}
+
+bool steam_next_event(steam_event *event) {
+	callback_message message;
+	while (SteamAPI_ManualDispatch_GetNextCallback(pipe_handle, &message)) {
+		bool found = message.id == CALLBACK_CONNECTION_CHANGED && message.size >= (int32_t)sizeof(connection_changed);
+		if (found) {
+			connection_changed changed;
+			memcpy(&changed, message.data, sizeof(changed));
+			event->connection = changed.connection;
+			event->listener = changed.info.listener;
+			event->state = changed.info.state;
+			event->reason = changed.info.reason;
+		}
+		SteamAPI_ManualDispatch_FreeLastCallback(pipe_handle);
+		if (found) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static config_value send_buffer(void) {
+	config_value value = {CONFIG_SEND_BUFFER_SIZE, CONFIG_INT32};
+	value.int32 = SEND_BUFFER_SIZE;
+	return value;
+}
+
+uint32_t steam_listen(int port) {
+	config_value option = send_buffer();
+	return SteamAPI_ISteamNetworkingSockets_CreateListenSocketP2P(sockets, port, 1, &option);
+}
+
+uint32_t steam_connect(uint64_t id, int port) {
+	config_value option = send_buffer();
+	identity remote = {IDENTITY_STEAM_ID, sizeof(uint64_t)};
+	remote.steam_id = id;
+	return SteamAPI_ISteamNetworkingSockets_ConnectP2P(sockets, &remote, port, 1, &option);
+}
+
+bool steam_accept(uint32_t connection) {
+	return SteamAPI_ISteamNetworkingSockets_AcceptConnection(sockets, connection) == RESULT_OK;
+}
+
+void steam_close(uint32_t connection, int reason) {
+	SteamAPI_ISteamNetworkingSockets_CloseConnection(sockets, connection, reason, NULL, true);
+}
+
+void steam_close_listener(uint32_t listener) {
+	SteamAPI_ISteamNetworkingSockets_CloseListenSocket(sockets, listener);
+}
+
+bool steam_send(uint32_t connection, const void *data, uint32_t size, bool reliable) {
+	int flags = SEND_NO_NAGLE | (reliable ? SEND_RELIABLE : 0);
+	return SteamAPI_ISteamNetworkingSockets_SendMessageToConnection(sockets, connection, data, size, flags, NULL) == RESULT_OK;
+}
+
+bool steam_receive(uint32_t connection, steam_message *message) {
+	network_message *received;
+	if (SteamAPI_ISteamNetworkingSockets_ReceiveMessagesOnConnection(sockets, connection, &received, 1) != 1) {
+		return false;
+	}
+	message->data = received->data;
+	message->size = received->size;
+	message->reliable = (received->flags & SEND_RELIABLE) != 0;
+	message->handle = received;
+	return true;
+}
+
+void steam_release(steam_message *message) {
+	SteamAPI_SteamNetworkingMessage_t_Release(message->handle);
+}
+
+int steam_ping(uint32_t connection) {
+	connection_status status;
+	if (SteamAPI_ISteamNetworkingSockets_GetConnectionRealTimeStatus(sockets, connection, &status, 0, NULL) != RESULT_OK || status.ping < 0) {
+		return 0;
+	}
+	return status.ping;
+}

@@ -271,7 +271,7 @@ type spectator struct {
 }
 
 func newSpectator(host string, port int) (*spectator, error) {
-	link, err := netlink.Dial(host, port, netlink.Spectator)
+	link, err := dialHost(host, port, netlink.Spectator)
 	if err != nil {
 		return nil, err
 	}

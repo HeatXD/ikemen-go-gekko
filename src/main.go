@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ikemen-engine/Ikemen-GO/steam"
 	"github.com/veandco/go-sdl2/sdl"
 	lua "github.com/yuin/gopher-lua"
 )
@@ -191,6 +193,10 @@ func realMain() {
 		panic(err)
 	}
 	ftemp.Close()
+
+	if err := steam.Start(); err != nil && err != steam.ErrNotInstalled {
+		log.Printf("Cannot start Steam: %v", err)
+	}
 
 	// Initialize game and create window
 	// This is where the window is born!

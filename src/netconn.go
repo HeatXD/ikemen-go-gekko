@@ -10,10 +10,12 @@ import (
 	"log"
 	"math"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/ikemen-engine/Ikemen-GO/gekko"
 	"github.com/ikemen-engine/Ikemen-GO/netlink"
+	"github.com/ikemen-engine/Ikemen-GO/steam"
 )
 
 const (
@@ -248,11 +250,25 @@ func (nc *NetConnection) Accept(port int) (err error) {
 	return err
 }
 
+func (nc *NetConnection) AcceptSteam() (err error) {
+	nc.host = true
+	nc.remote = netlink.GuestID
+	nc.link, err = steam.Listen(sys.cfg.Netplay.Spectators)
+	return err
+}
+
 func (nc *NetConnection) Connect(server string, port int) (err error) {
 	nc.host = false
 	nc.remote = netlink.HostID
-	nc.link, err = netlink.Dial(server, port, netlink.Player)
+	nc.link, err = dialHost(server, port, netlink.Player)
 	return err
+}
+
+func dialHost(server string, port int, role netlink.Role) (*netlink.Link, error) {
+	if id, ok := strings.CutPrefix(server, "steam:"); ok {
+		return steam.Dial(id, role)
+	}
+	return netlink.Dial(server, port, role)
 }
 
 func (nc *NetConnection) IsConnected() bool {

@@ -1,0 +1,262 @@
+package steam
+
+// #include "steam.h"
+import "C"
+
+import (
+	"encoding/binary"
+	"errors"
+	"strconv"
+	"time"
+	"unsafe"
+
+	"github.com/ikemen-engine/Ikemen-GO/netlink"
+)
+
+const (
+	virtualPort = 0
+
+	stateConnecting     = 1
+	stateConnected      = 3
+	stateClosedByPeer   = 4
+	stateProblemLocally = 5
+
+	reasonBase = 1000
+	reasonMax  = 1999
+
+	kindHello   = 0
+	kindMessage = 1
+	kindLeave   = 2
+
+	spareConnections = 4
+	waitTime         = 5 * time.Millisecond
+	retryTime        = 2 * time.Second
+	greetTimeout     = 10 * time.Second
+)
+
+type connection struct {
+	handle  C.uint32_t
+	opened  time.Time
+	greeted bool
+}
+
+type transport struct {
+	listener  C.uint32_t
+	limit     int
+	remote    uint64
+	hello     uint32
+	attempted time.Time
+	conns     map[C.uint32_t]*connection
+	events    []C.steam_event
+}
+
+func Listen(maxSpectators int) (*netlink.Link, error) {
+	t := newTransport()
+	t.limit = 1 + maxSpectators + spareConnections
+	if !call(func() {
+		if t.listener = C.steam_listen(virtualPort); t.listener != 0 {
+			listeners[t.listener] = t
+		}
+	}) {
+		return nil, ErrNotRunning
+	}
+	if t.listener == 0 {
+		return nil, errors.New("cannot host through Steam")
+	}
+	return netlink.NewHost(t, maxSpectators), nil
+}
+
+func Dial(id string, role netlink.Role) (*netlink.Link, error) {
+	remote, err := strconv.ParseUint(id, 10, 64)
+	if err != nil || remote == 0 {
+		return nil, errors.New("invalid Steam ID: " + id)
+	}
+	switch ID() {
+	case 0:
+		return nil, ErrNotRunning
+	case remote:
+		return nil, errors.New("cannot join your own Steam account")
+	}
+	t := newTransport()
+	t.remote = remote
+	return netlink.NewClient(t, role), nil
+}
+
+func newTransport() *transport {
+	return &transport{conns: make(map[C.uint32_t]*connection)}
+}
+
+func (t *transport) Wait() {
+	time.Sleep(waitTime)
+}
+
+func (t *transport) Dial(hello uint32) {
+	if len(t.conns) > 0 || time.Since(t.attempted) < retryTime {
+		return
+	}
+	t.hello = hello
+	t.attempted = time.Now()
+	call(func() {
+		if handle := C.steam_connect(C.uint64_t(t.remote), virtualPort); handle != 0 {
+			t.add(handle)
+		}
+	})
+}
+
+func (t *transport) add(handle C.uint32_t) {
+	connections[handle] = t
+	t.conns[handle] = &connection{handle: handle, opened: time.Now()}
+}
+
+func (t *transport) Poll(l *netlink.Link) {
+	Update()
+	var events []C.steam_event
+	if !call(func() { events, t.events = t.events, nil }) {
+		for _, c := range t.conns {
+			t.close(c, netlink.ReasonLeft)
+			l.HandleDisconnect(c, netlink.ReasonLeft)
+		}
+		return
+	}
+	for i := range events {
+		t.handle(l, &events[i])
+	}
+	for _, c := range t.conns {
+		t.receive(l, c)
+		if t.listener != 0 && !c.greeted && time.Since(c.opened) > greetTimeout {
+			t.close(c, netlink.ReasonLeft)
+		}
+	}
+}
+
+func (t *transport) handle(l *netlink.Link, event *C.steam_event) {
+	c := t.conns[event.connection]
+	switch event.state {
+	case stateConnecting:
+		if t.listener == 0 || c != nil {
+			return
+		}
+		call(func() {
+			if len(t.conns) >= t.limit || !C.steam_accept(event.connection) {
+				C.steam_close(event.connection, reasonBase+netlink.ReasonLeft)
+				return
+			}
+			t.add(event.connection)
+		})
+	case stateConnected:
+		if t.listener == 0 && c != nil && !c.greeted {
+			c.greeted = true
+			t.write(c, true, binary.LittleEndian.AppendUint32([]byte{kindHello}, t.hello))
+			l.HandleConnect(c, t.hello)
+		}
+	case stateClosedByPeer, stateProblemLocally:
+		if c == nil {
+			call(func() { C.steam_close(event.connection, 0) })
+			return
+		}
+		t.receive(l, c)
+		reason := uint32(netlink.ReasonLeft)
+		if event.reason >= reasonBase && event.reason <= reasonMax {
+			reason = uint32(event.reason - reasonBase)
+		}
+		t.close(c, netlink.ReasonLeft)
+		l.HandleDisconnect(c, reason)
+	}
+}
+
+func (t *transport) receive(l *netlink.Link, c *connection) {
+	for t.conns[c.handle] == c {
+		var data []byte
+		var received, reliable bool
+		call(func() {
+			var message C.steam_message
+			if received = bool(C.steam_receive(c.handle, &message)); received {
+				data = C.GoBytes(message.data, C.int(message.size))
+				reliable = bool(message.reliable)
+				C.steam_release(&message)
+			}
+		})
+		if !received {
+			return
+		}
+		switch {
+		case c.greeted && !reliable:
+			l.HandlePacket(c, true, data)
+		case c.greeted && len(data) > 0 && data[0] == kindMessage:
+			l.HandlePacket(c, false, data[1:])
+		case c.greeted && len(data) == 5 && data[0] == kindLeave:
+			t.close(c, netlink.ReasonLeft)
+			l.HandleDisconnect(c, binary.LittleEndian.Uint32(data[1:]))
+		case !c.greeted && reliable && len(data) == 5 && data[0] == kindHello:
+			c.greeted = true
+			l.HandleConnect(c, binary.LittleEndian.Uint32(data[1:]))
+		case !c.greeted:
+			t.close(c, netlink.ReasonLeft)
+		}
+	}
+}
+
+func (t *transport) close(c *connection, reason uint32) {
+	if t.conns[c.handle] != c {
+		return
+	}
+	delete(t.conns, c.handle)
+	mu.Lock()
+	defer mu.Unlock()
+	delete(connections, c.handle)
+	if running {
+		C.steam_close(c.handle, C.int(reasonBase+reason))
+	}
+}
+
+func (t *transport) write(c *connection, reliable bool, data []byte) error {
+	sent := false
+	if len(data) > 0 {
+		call(func() {
+			sent = bool(C.steam_send(c.handle, unsafe.Pointer(&data[0]), C.uint32_t(len(data)), C.bool(reliable)))
+		})
+	}
+	if !sent {
+		return errors.New("cannot send a packet through Steam")
+	}
+	return nil
+}
+
+func (t *transport) Send(to netlink.Peer, game bool, data []byte) error {
+	c := to.(*connection)
+	if game {
+		return t.write(c, false, data)
+	}
+	return t.write(c, true, append([]byte{kindMessage}, data...))
+}
+
+func (t *transport) Refuse(to netlink.Peer, reason uint32) {
+	c := to.(*connection)
+	t.write(c, true, binary.LittleEndian.AppendUint32([]byte{kindLeave}, reason))
+	t.close(c, reason)
+}
+
+func (t *transport) Leave(to netlink.Peer) {
+	t.Refuse(to, netlink.ReasonLeft)
+}
+
+func (t *transport) RTT(to netlink.Peer) time.Duration {
+	c := to.(*connection)
+	ping := 0
+	call(func() { ping = int(C.steam_ping(c.handle)) })
+	return time.Duration(ping) * time.Millisecond
+}
+
+func (t *transport) Close() {
+	for _, c := range t.conns {
+		t.close(c, netlink.ReasonLeft)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if t.listener != 0 {
+		delete(listeners, t.listener)
+		if running {
+			C.steam_close_listener(t.listener)
+		}
+	}
+}

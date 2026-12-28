@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ikemen-engine/Ikemen-GO/netlink"
+	"github.com/ikemen-engine/Ikemen-GO/steam"
 	lua "github.com/yuin/gopher-lua"
 	"gopkg.in/ini.v1"
 )
@@ -2447,8 +2448,9 @@ func systemScriptInit(l *lua.LState) {
 	luaRegister(l, "enterNetPlay", func(*lua.LState) int {
 		/*Enter netplay as client or host.
 		@function enterNetPlay
-		@tparam string host Host address (IP or hostname). If an empty string, listen
-		  for an incoming connection; otherwise connect to the given host.
+		@tparam string host Host address (IP or hostname), or `steam:` and a Steam ID.
+		  If an empty string, listen for an incoming connection. If `steam`, listen
+		  through Steam. Otherwise connect to the given host.
 		@treturn boolean success `false` if the connection could not be started.*/
 		if sys.netConnection != nil {
 			l.RaiseError("\nConnection already established.\n")
@@ -2458,10 +2460,13 @@ func systemScriptInit(l *lua.LState) {
 		sys.netConnection = NewNetConnection()
 
 		var err error
-		if host := strArg(l, 1); host != "" {
-			err = sys.netConnection.Connect(host, sys.cfg.Netplay.ListenPort)
-		} else {
+		switch host := strArg(l, 1); host {
+		case "":
 			err = sys.netConnection.Accept(sys.cfg.Netplay.ListenPort)
+		case "steam":
+			err = sys.netConnection.AcceptSteam()
+		default:
+			err = sys.netConnection.Connect(host, sys.cfg.Netplay.ListenPort)
 		}
 		if err != nil {
 			sys.netConnection = nil
@@ -2473,7 +2478,7 @@ func systemScriptInit(l *lua.LState) {
 	luaRegister(l, "enterSpectate", func(*lua.LState) int {
 		/*Connect to a host as a spectator. Use `connected` to wait until the host accepts.
 		@function enterSpectate
-		@tparam string host Host address (IP or hostname).
+		@tparam string host Host address (IP or hostname), or `steam:` and a Steam ID.
 		@treturn boolean success `false` if the connection could not be started.*/
 		sys.sessionWarning = ""
 		sys.chars = [len(sys.chars)][]*Char{}
@@ -3253,6 +3258,17 @@ func systemScriptInit(l *lua.LState) {
 		l.Push(lua.LString(text))
 		l.Push(lua.LBool(err == netlink.ErrFull))
 		return 2
+	})
+	luaRegister(l, "getSteamID", func(*lua.LState) int {
+		/*Get the Steam ID that others need to join through Steam.
+		@function getSteamID
+		@treturn string id Empty when Steam is not available.*/
+		id := ""
+		if value := steam.ID(); value != 0 {
+			id = strconv.FormatUint(value, 10)
+		}
+		l.Push(lua.LString(id))
+		return 1
 	})
 	luaRegister(l, "getNetStats", func(*lua.LState) int {
 		/*Get network and rollback statistics of the running match.
