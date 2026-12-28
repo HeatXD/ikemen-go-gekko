@@ -2549,6 +2549,13 @@ func systemScriptInit(l *lua.LState) {
 		l.Push(lua.LBool(sys.netConnection.Finish()))
 		return 1
 	})
+	luaRegister(l, "hasSteamInvite", func(*lua.LState) int {
+		/*Check whether the player accepted an invite that `takeSteamInvite` has not returned yet.
+		@function hasSteamInvite
+		@treturn boolean waiting*/
+		l.Push(lua.LBool(steam.HasInvite()))
+		return 1
+	})
 	luaRegister(l, "isRoomSession", func(*lua.LState) int {
 		/*Check whether the current netplay session or replay is one match of a Steam room.
 		@function isRoomSession
@@ -3366,10 +3373,11 @@ func systemScriptInit(l *lua.LState) {
 		/*Join a Steam room.
 		@function steamRoomJoin
 		@tparam string id Room ID.
+		@tparam[opt=false] boolean quick The player looks for any opponent.
 		@treturn string error Empty when the request was sent. Use `getSteamRoom` to follow it.*/
 		id, err := strconv.ParseUint(strArg(l, 1), 10, 64)
 		if err == nil {
-			err = steam.JoinRoom(id)
+			err = steam.JoinRoom(id, roomGame(), !nilArg(l, 2) && boolArg(l, 2))
 		}
 		l.Push(errorString(err))
 		return 1

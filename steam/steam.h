@@ -15,6 +15,7 @@ typedef struct {
 	int32_t kind;
 	uint32_t connection;
 	uint32_t listener;
+	uint64_t remote;
 	int32_t state;
 	int32_t reason;
 	uint64_t call;

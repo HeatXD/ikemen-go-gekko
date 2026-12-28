@@ -238,26 +238,31 @@ type NetConnection struct {
 	loadingStarted time.Time
 	joined         bool
 	room           bool
+	spectators     int
 	finished       bool
 	left           bool
 	closed         bool
 }
 
 func NewNetConnection() *NetConnection {
-	return &NetConnection{reader: NewInputReader()}
+	return &NetConnection{reader: NewInputReader(), spectators: sys.cfg.Netplay.Spectators}
 }
 
 func (nc *NetConnection) Accept(port int) (err error) {
 	nc.host = true
 	nc.remote = netlink.GuestID
-	nc.link, err = netlink.Listen(port, sys.cfg.Netplay.Spectators)
+	nc.link, err = netlink.Listen(port, nc.spectators)
 	return err
 }
 
 func (nc *NetConnection) AcceptSteam() (err error) {
 	nc.host = true
 	nc.remote = netlink.GuestID
-	nc.link, err = steam.Listen(sys.cfg.Netplay.Spectators)
+	if nc.room {
+		nc.link, nc.spectators, err = steam.ListenRoom()
+	} else {
+		nc.link, err = steam.Listen(nc.spectators)
+	}
 	return err
 }
 
@@ -275,18 +280,22 @@ func dialHost(server string, port int, role netlink.Role) (*netlink.Link, error)
 	return netlink.Dial(server, port, role)
 }
 
+func resetMenuInputs() {
+	sys.uiResetTokenGuard()
+	for _, cl := range sys.commandLists {
+		if cl != nil {
+			cl.BufReset()
+		}
+	}
+}
+
 func (nc *NetConnection) IsConnected() bool {
 	if nc == nil || nc.closed || nc.link == nil {
 		return false
 	}
 	connected := nc.link.Connected()
 	if connected && !nc.joined {
-		sys.uiResetTokenGuard()
-		for _, cl := range sys.commandLists {
-			if cl != nil {
-				cl.BufReset()
-			}
-		}
+		resetMenuInputs()
 	}
 	nc.joined = nc.joined || connected
 	return connected
@@ -332,6 +341,7 @@ func (nc *NetConnection) stopRecording() {
 func (nc *NetConnection) openSession(cfg gekko.Config, delay int) error {
 	nc.dropLingering()
 	nc.epoch++
+	cfg.Spectators = nc.spectators
 	session, err := newNetSession(nc.link, nc.epoch, gekko.NewGameSession, cfg)
 	if err != nil {
 		return err

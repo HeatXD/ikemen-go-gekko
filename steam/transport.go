@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"github.com/ikemen-engine/Ikemen-GO/netlink"
+	"golang.org/x/exp/slices"
 )
 
 const (
@@ -27,6 +28,10 @@ const (
 	kindHello   = 0
 	kindMessage = 1
 	kindLeave   = 2
+	kindPart    = 3
+
+	partSize   = 256 * 1024
+	maxMessage = 32 * 1024 * 1024
 
 	spareConnections = 4
 	waitTime         = 5 * time.Millisecond
@@ -36,13 +41,18 @@ const (
 
 type connection struct {
 	handle  C.uint32_t
+	remote  uint64
 	opened  time.Time
 	greeted bool
+	queue   [][]byte
+	partial []byte
 }
 
 type transport struct {
 	listener  C.uint32_t
 	limit     int
+	room      C.uint64_t
+	opponent  uint64
 	remote    uint64
 	hello     uint32
 	attempted time.Time
@@ -51,7 +61,34 @@ type transport struct {
 }
 
 func Listen(maxSpectators int) (*netlink.Link, error) {
+	return newTransport().listen(maxSpectators)
+}
+
+func ListenRoom() (link *netlink.Link, maxSpectators int, err error) {
 	t := newTransport()
+	if !call(func() {
+		if lobby.id == 0 {
+			return
+		}
+		state := decodeRoom(lobbyData(lobby.id, roomKey))
+		if state.playing {
+			t.room, t.opponent = lobby.id, state.queue[1]
+			maxSpectators = int(C.steam_lobby_limit(t.room)) - 2
+		}
+	}) {
+		return nil, 0, ErrNotRunning
+	}
+	if t.room == 0 {
+		return nil, 0, errors.New("the room has no match to play")
+	}
+	if maxSpectators < 0 {
+		maxSpectators = 0
+	}
+	link, err = t.listen(maxSpectators)
+	return link, maxSpectators, err
+}
+
+func (t *transport) listen(maxSpectators int) (*netlink.Link, error) {
 	t.limit = 1 + maxSpectators + spareConnections
 	if !call(func() {
 		if t.listener = C.steam_listen(virtualPort); t.listener != 0 {
@@ -98,14 +135,27 @@ func (t *transport) Dial(hello uint32) {
 	t.attempted = time.Now()
 	call(func() {
 		if handle := C.steam_connect(C.uint64_t(t.remote), virtualPort); handle != 0 {
-			t.add(handle)
+			t.add(handle, t.remote)
 		}
 	})
 }
 
-func (t *transport) add(handle C.uint32_t) {
+func (t *transport) allows(remote uint64) bool {
+	return t.room == 0 || slices.Contains(lobbyMembers(t.room), C.uint64_t(remote))
+}
+
+func (t *transport) greet(l *netlink.Link, c *connection, hello uint32) {
+	c.greeted = true
+	if t.room != 0 && netlink.Role(hello&0xff) == netlink.Player && c.remote != t.opponent {
+		t.Refuse(c, netlink.ReasonFull)
+		return
+	}
+	l.HandleConnect(c, hello)
+}
+
+func (t *transport) add(handle C.uint32_t, remote uint64) {
 	connections[handle] = t
-	t.conns[handle] = &connection{handle: handle, opened: time.Now()}
+	t.conns[handle] = &connection{handle: handle, remote: remote, opened: time.Now()}
 }
 
 func (t *transport) Poll(l *netlink.Link) {
@@ -123,6 +173,7 @@ func (t *transport) Poll(l *netlink.Link) {
 	}
 	for _, c := range t.conns {
 		t.receive(l, c)
+		t.flush(c)
 		if t.listener != 0 && !c.greeted && time.Since(c.opened) > greetTimeout {
 			t.close(c, netlink.ReasonLeft)
 		}
@@ -137,11 +188,11 @@ func (t *transport) handle(l *netlink.Link, event *C.steam_event) {
 			return
 		}
 		call(func() {
-			if len(t.conns) >= t.limit || !C.steam_accept(event.connection) {
+			if len(t.conns) >= t.limit || !t.allows(uint64(event.remote)) || !bool(C.steam_accept(event.connection)) {
 				C.steam_close(event.connection, reasonBase+netlink.ReasonLeft)
 				return
 			}
-			t.add(event.connection)
+			t.add(event.connection, uint64(event.remote))
 		})
 	case stateConnected:
 		if t.listener == 0 && c != nil && !c.greeted {
@@ -183,13 +234,20 @@ func (t *transport) receive(l *netlink.Link, c *connection) {
 		case c.greeted && !reliable:
 			l.HandlePacket(c, true, data)
 		case c.greeted && len(data) > 0 && data[0] == kindMessage:
-			l.HandlePacket(c, false, data[1:])
+			message := append(c.partial, data[1:]...)
+			c.partial = nil
+			l.HandlePacket(c, false, message)
+		case c.greeted && len(data) > 0 && data[0] == kindPart:
+			c.partial = append(c.partial, data[1:]...)
+			if len(c.partial) > maxMessage {
+				t.close(c, netlink.ReasonLeft)
+				l.HandleDisconnect(c, netlink.ReasonLeft)
+			}
 		case c.greeted && len(data) == 5 && data[0] == kindLeave:
 			t.close(c, netlink.ReasonLeft)
 			l.HandleDisconnect(c, binary.LittleEndian.Uint32(data[1:]))
 		case !c.greeted && reliable && len(data) == 5 && data[0] == kindHello:
-			c.greeted = true
-			l.HandleConnect(c, binary.LittleEndian.Uint32(data[1:]))
+			t.greet(l, c, binary.LittleEndian.Uint32(data[1:]))
 		case !c.greeted:
 			t.close(c, netlink.ReasonLeft)
 		}
@@ -222,12 +280,24 @@ func (t *transport) write(c *connection, reliable bool, data []byte) error {
 	return nil
 }
 
+func (t *transport) flush(c *connection) {
+	for len(c.queue) > 0 && t.write(c, true, c.queue[0]) == nil {
+		c.queue = c.queue[1:]
+	}
+}
+
 func (t *transport) Send(to netlink.Peer, game bool, data []byte) error {
 	c := to.(*connection)
 	if game {
 		return t.write(c, false, data)
 	}
-	return t.write(c, true, append([]byte{kindMessage}, data...))
+	for len(data) > partSize {
+		c.queue = append(c.queue, append([]byte{kindPart}, data[:partSize]...))
+		data = data[partSize:]
+	}
+	c.queue = append(c.queue, append([]byte{kindMessage}, data...))
+	t.flush(c)
+	return nil
 }
 
 func (t *transport) Refuse(to netlink.Peer, reason uint32) {

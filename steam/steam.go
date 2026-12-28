@@ -40,8 +40,8 @@ func Start() error {
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
 	}
-	path := filepath.Join(filepath.Dir(exe), libraryName())
-	if _, err := os.Stat(path); err != nil {
+	path := findLibrary(filepath.Dir(exe))
+	if path == "" {
 		return ErrNotInstalled
 	}
 	name := C.CString(path)
@@ -52,6 +52,20 @@ func Start() error {
 	}
 	running = true
 	return nil
+}
+
+func findLibrary(folder string) string {
+	folders := []string{folder}
+	if contents := filepath.Dir(folder); runtime.GOOS == "darwin" && filepath.Base(contents) == "Contents" {
+		folders = append(folders, filepath.Join(contents, "Frameworks"), filepath.Join(contents, "..", ".."))
+	}
+	for _, folder := range folders {
+		path := filepath.Join(folder, libraryName())
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
+	}
+	return ""
 }
 
 func libraryName() string {

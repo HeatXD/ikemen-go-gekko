@@ -203,7 +203,7 @@ func (rf *ReplayFile) startWatching() bool {
 			rf.Close()
 			return false
 		}
-		sys.uiResetTokenGuard()
+		resetMenuInputs()
 	}
 	return true
 }

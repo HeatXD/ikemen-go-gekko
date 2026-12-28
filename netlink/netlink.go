@@ -21,7 +21,7 @@ const (
 
 	protocol       = 0x474b0100
 	ReasonLeft     = 0
-	reasonFull     = 1
+	ReasonFull     = 1
 	reasonProtocol = 2
 
 	maxGameQueue = 1024
@@ -136,7 +136,7 @@ func (l *Link) HandleConnect(from Peer, hello uint32) {
 	role := Role(hello & 0xff)
 	id, ok := l.freeID(role)
 	if !ok {
-		l.transport.Refuse(from, reasonFull)
+		l.transport.Refuse(from, ReasonFull)
 		return
 	}
 	l.peers[id] = &peer{id: id, role: role, conn: from, ready: true}
@@ -171,7 +171,7 @@ func (l *Link) HandleDisconnect(from Peer, reason uint32) {
 	if !l.hosting && !p.ready {
 		delete(l.peers, p.id)
 		switch reason {
-		case reasonFull:
+		case ReasonFull:
 			l.err = ErrFull
 		case reasonProtocol:
 			l.err = ErrProtocol

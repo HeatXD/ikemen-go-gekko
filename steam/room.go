@@ -77,6 +77,9 @@ func decodeResult(text string) (r Result) {
 		r.Match, _ = strconv.Atoi(match)
 		r.Winner, _ = strconv.Atoi(winner)
 	}
+	if r.Winner < 0 || r.Winner > 2 {
+		r.Winner = 0
+	}
 	return r
 }
 
@@ -109,16 +112,18 @@ func (r *room) finish(players [2]*seat) {
 	}
 	first, second := players[0].result, players[1].result
 	reported := [2]bool{first.Match == r.match, second.Match == r.match}
+	conceded := [2]bool{reported[0] && first.Winner == 2, reported[1] && second.Winner == 1}
+	if conceded[0] != conceded[1] {
+		r.playing = false
+		r.moveToBack(slices.Index(conceded[:], true))
+		return
+	}
 	if reported[0] && first.Winner == 0 || reported[1] && second.Winner == 0 {
 		r.playing = false
 		return
 	}
-	if !reported[0] || !reported[1] {
-		return
-	}
-	r.playing = false
-	if first.Winner == second.Winner {
-		r.moveToBack(2 - first.Winner)
+	if reported[0] && reported[1] {
+		r.playing = false
 	}
 }
 

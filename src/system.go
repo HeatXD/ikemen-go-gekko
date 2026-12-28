@@ -1283,7 +1283,7 @@ func (s *System) sessionInputs() *netFrame {
 	switch {
 	case s.rollback.session != nil:
 		return &s.rollback.inputs
-	case s.replayFile != nil:
+	case s.replayFile != nil && (s.replayFile.watch == nil || s.replayFile.watching):
 		return &s.replayFile.inputs
 	case s.netConnection != nil && s.netConnection.joined:
 		return &s.netConnection.inputs

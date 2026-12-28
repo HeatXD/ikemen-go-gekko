@@ -269,6 +269,7 @@ static bool read_connection(const callback_message *message, steam_event *event)
 	event->kind = EVENT_CONNECTION;
 	event->connection = changed.connection;
 	event->listener = changed.info.listener;
+	event->remote = changed.info.remote.type == IDENTITY_STEAM_ID ? changed.info.remote.steam_id : 0;
 	event->state = changed.info.state;
 	event->reason = changed.info.reason;
 	return true;
