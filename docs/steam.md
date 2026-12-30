@@ -31,11 +31,15 @@ Games are told apart by their version and their `select.def`, so rooms of other 
 ID are not listed, and an invite to a room of another version shows an error.
 
 Screenpacks can place and name the items with `menu.itemname.<menu>.steamquick`, `steamfind` and
-`steamhost`. The font and texts of the room screens are the `connecting` parameters in `[Title Info]`.
+`steamhost`. The texts of the room screens are in `[Title Info]`, and `connecting.font` sets their font:
 
-Scripts can use `steamRoomSearch`, `getSteamRooms`, `steamRoomCreate`, `steamRoomJoin`, `getSteamRoom`,
-`steamRoomReady`, `steamRoomResult`, `steamRoomInvite`, `steamRoomLeave` and `takeSteamInvite`. The room
-screens are in `external/script/rooms.lua`.
+```ini
+connecting.roomtitle.text = Lobby
+connecting.roomgetready.text = Fight!
+```
+
+All of them are in `src/resources/defaultMotif.ini`, starting with `connecting.room`. For your own room
+screen, see [scripting.md](scripting.md#steam-rooms).
 
 ## Direct connections
 
@@ -48,3 +52,9 @@ Players connect through Steam, so nobody has to forward a port.
 | Watch | `-watch steam:<Steam ID>` | `enterSpectate('steam:<Steam ID>')` |
 
 `getSteamID()` returns the ID that others need to join, or an empty string when Steam is not available.
+
+## Before you release
+
+- Ship the Steam library, but not `steam_appid.txt`.
+- Give every update to all players at once. Rooms of another version are not listed.
+- Test with two Steam accounts on two computers: host, invite, quick match and watch.
