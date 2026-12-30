@@ -1,23 +1,31 @@
 # Netplay
 
-Online matches use rollback. Your own inputs show at once, and when the other player's inputs arrive
-late the game goes back a few frames and plays them again.
+Online matches use rollback. The game does not wait for the other player. When their inputs arrive
+late, it goes back a few frames and plays them again.
 
 ## Playing
 
-| | Menu | Command line |
-| --- | --- | --- |
-| Host | Network > Host game | `-ip` |
-| Join | Network > Join game | `-ip <address>` |
-| Watch | Join a full session | `-watch <address>` |
+- **Host**: Network > Host game
+- **Join**: Network > Join game
+- **Watch**: join a session that is full
+
+For quick tests, the command line starts one match with fixed characters. Everyone passes the same
+`-p1` and `-p2`. When hosting, `-ip` cannot be the last option:
+
+```
+Ikemen_GO -ip -p1 kfm -p2 kfm -loadmotif
+Ikemen_GO -ip <address> -p1 kfm -p2 kfm -loadmotif
+Ikemen_GO -watch <address> -p1 kfm -p2 kfm -loadmotif
+```
 
 The host forwards UDP port 7500 (`ListenPort`). With [Steam](steam.md) nobody has to.
 
 Spectators can join at any time. They catch up from the start of the session. Add
 `menu.itemname.menunetwork.serverwatch = WATCH GAME` to a screenpack to give watching its own menu item.
 
-**All players need the same build and the same characters, stages and scripts.** The game does not
-check this for direct connections, and different files cause a desync.
+**All players need the same build and the same characters, stages and scripts.** The game
+refuses a connection when important settings in `save/config.ini` differ, such as `Motif`, `Modules` and
+`Lua`. It does not check the files themselves, and different files cause a desync.
 
 ## Settings
 

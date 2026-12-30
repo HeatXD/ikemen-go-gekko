@@ -45,6 +45,8 @@ screen, see [scripting.md](scripting.md#steam-rooms).
 
 Players connect through Steam, so nobody has to forward a port.
 
+The command line also needs `-p1` and `-p2`, see [netplay.md](netplay.md#playing).
+
 | | Command line | Lua |
 | --- | --- | --- |
 | Host | `-ip steam` | `enterNetPlay('steam')` |
@@ -56,5 +58,7 @@ Players connect through Steam, so nobody has to forward a port.
 ## Before you release
 
 - Ship the Steam library, but not `steam_appid.txt`.
-- Give every update to all players at once. Rooms of another version are not listed.
+- Change something in `select.def` with every update, for example a comment with your version number.
+  Rooms are only kept apart by the engine version and that file, so old and new copies of your game
+  would meet and desync.
 - Test with two Steam accounts on two computers: host, invite, quick match and watch.

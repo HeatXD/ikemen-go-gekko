@@ -10,9 +10,11 @@ described where it is registered in `src/script.go`.
 | `enterNetPlay(host)` | Host with `''`, or join an address. Returns `false` when it cannot start. |
 | `enterSpectate(host)` | Watch a host. |
 | `connected()` | `true` once the other side is there. Call it every frame while waiting. |
+| `getConnectionError()` | Why the host refused. Check it every frame while waiting, and stop when it is not empty. |
 | `synchronize()` | Call once after connecting, before entering a mode. |
-| `getSessionWarning()` | The reason when something failed. |
-| `exitNetPlay()` | Leave. |
+| `getSessionWarning()` | Why `enterNetPlay`, `enterSpectate` or `synchronize` failed. |
+| `exitNetPlay()` | Leave as a player. |
+| `exitReplay()` | Leave as a spectator. |
 | `getNetStats()` | Ping and rollback numbers during a match, otherwise `nil`. |
 
 `main.f_connect` and the `serverhost` item in `external/script/main.lua` are complete examples.
@@ -30,11 +32,23 @@ end)
 
 | Function | Use |
 | --- | --- |
-| `enterReplay(path)` | Open a replay. Leave with `exitReplay()`. |
+| `enterReplay(path)` | Open a replay. Returns `false` when it cannot. |
+| `exitReplay()` | Close it. |
 | `replayPause(true)` | Pause, or resume with `false`. |
 | `replaySpeed(speed)` | `0.5` is half speed, negative plays backwards. |
 | `replaySeek(frame)` | Jump to a frame. |
 | `replayPosition()` | Returns the current frame, the last frame and the speed. |
+
+A replay starts in the online menu, like the session did:
+
+```lua
+if enterReplay(path) and synchronize() then
+  main.replayActive = true
+  main.f_enterSyncedMenu()
+  main.replayActive = false
+end
+exitReplay()
+```
 
 ## Steam rooms
 
@@ -63,4 +77,12 @@ if getSteamID() ~= '' then
 end
 ```
 
+When `getSteamRoom()` says `playing`, the first two members connect to each other. The second argument
+marks it as a room match:
+
+- The first member hosts with `enterNetPlay('steam', true)`.
+- The second joins with `enterNetPlay('steam:' .. members[1].id, true)`.
+- The others watch with `enterSpectate('steam:' .. members[1].id)`.
+
+Then wait for `connected()`, call `synchronize()` and `main.f_enterSyncedMenu()`.
 `external/script/rooms.lua` is the complete room screen.
