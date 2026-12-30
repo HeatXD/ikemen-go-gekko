@@ -49,8 +49,8 @@ type Config struct {
 		Const   map[string][]string `ini:"map:^(?i)Const[0-9]*$" lua:"Const" sync:"host"`
 		States  map[string][]string `ini:"map:^(?i)States[0-9]*$" lua:"States" sync:"host"`
 		Fx      map[string][]string `ini:"map:^(?i)Fx[0-9]*$" lua:"Fx" sync:"host"`
-		Modules map[string][]string `ini:"map:^(?i)Modules[0-9]*$" lua:"Modules" sync:"host"`
-		Lua     map[string][]string `ini:"map:^(?i)Lua[0-9]*$" lua:"Lua" sync:"host"`
+		Modules map[string][]string `ini:"map:^(?i)Modules[0-9]*$" lua:"Modules" sync:"strict"`
+		Lua     map[string][]string `ini:"map:^(?i)Lua[0-9]*$" lua:"Lua" sync:"strict"`
 	} `ini:"Common"`
 	Options struct {
 		Difficulty    int     `ini:"Difficulty" sync:"host"`

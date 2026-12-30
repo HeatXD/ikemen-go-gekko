@@ -380,15 +380,20 @@ func validateStrictCompatibility(local, remote []SyncSetting, replayMode bool) e
 		"Video.FightAspectHeight": true,
 	}
 
-	for path, lv := range localMap {
+	paths := settingsToMap(local)
+	for path := range remoteMap {
+		paths[path] = ""
+	}
+	for path := range paths {
 		if ignoreDirect[path] {
 			continue
 		}
-		rv, ok := remoteMap[path]
-		if !ok {
+		lv, known := localMap[path]
+		rv, sent := remoteMap[path]
+		if !sent && replayMode {
 			continue
 		}
-		if lv != rv {
+		if known != sent || lv != rv {
 			sys.sessionWarning = fmt.Sprintf(
 				sys.motif.WarningInfo.Text.Text["config"],
 				fmt.Sprintf("%s (local=%s remote=%s)", path, lv, rv),
@@ -422,7 +427,16 @@ func validateHostSignature(local, remote []SyncSetting) error {
 }
 
 func applySyncSettings(cfg *Config, settings []SyncSetting, strict bool) error {
+	shared, err := collectSyncSettings(cfg, syncHost)
+	if err != nil {
+		return err
+	}
+	allowed := settingsToMap(shared)
 	for _, s := range settings {
+		if _, ok := allowed[s.Path]; !ok {
+			log.Printf("Ignoring sync setting %s, it is not shared", s.Path)
+			continue
+		}
 		if err := SetValue(cfg, s.Path, s.Value); err != nil {
 			if strict {
 				return fmt.Errorf("%s: %w", s.Path, err)
