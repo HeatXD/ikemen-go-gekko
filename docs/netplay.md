@@ -25,7 +25,10 @@ Spectators can join at any time. They catch up from the start of the session. Ad
 
 **All players need the same build and the same characters, stages and scripts.** The game
 refuses a connection when important settings in `save/config.ini` differ, such as `Motif`, `Modules` and
-`Lua`. It does not check the files themselves, and different files cause a desync.
+`Lua`.
+
+It also compares hashes of the characters, stages, `data` files, scripts and mods, and shows what differs.
+Images, sounds and fonts are not compared.
 
 ## Settings
 

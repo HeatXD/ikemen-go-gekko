@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"log"
 	"os"
@@ -36,10 +35,10 @@ type SyncSetting struct {
 }
 
 type SyncHandshake struct {
-	SyncVersion        uint16        `json:"sync_version"`
-	Strict             []SyncSetting `json:"strict,omitempty"`
-	Host               []SyncSetting `json:"host,omitempty"`
-	ContentFingerprint string        `json:"content_fingerprint,omitempty"`
+	SyncVersion uint16            `json:"sync_version"`
+	Strict      []SyncSetting     `json:"strict,omitempty"`
+	Host        []SyncSetting     `json:"host,omitempty"`
+	Content     map[string]uint64 `json:"content,omitempty"`
 }
 
 type ReplayHeader struct {
@@ -449,23 +448,11 @@ func applySyncSettings(cfg *Config, settings []SyncSetting, strict bool) error {
 	return nil
 }
 
-func validateContentFingerprint(local, remote string) error {
-	if local != "" && remote != "" && local != remote {
-		return Error("Content/build mismatch between peers")
-	}
-	return nil
-}
-
 // -----------------------------------------------------------------------------
 // System deterministic/session lifecycle
 // -----------------------------------------------------------------------------
 
 func (s *System) onSyncConfigChanged() {
-}
-
-func (s *System) currentContentFingerprint() string {
-	// TODO: replace with real content/build fingerprint handshake.
-	return ""
 }
 
 func (s *System) beginSessionOverride(source string, strict, host []SyncSetting, contentFingerprint string) error {
@@ -548,14 +535,15 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 	if err != nil {
 		return nil, err
 	}
-	localFingerprint := s.currentContentFingerprint()
+	localContent := nc.content
+	localFingerprint := contentID
 
 	if nc.host {
 		hostPayload := SyncHandshake{
-			SyncVersion:        syncConfigVersion,
-			Strict:             localStrict,
-			Host:               localHost,
-			ContentFingerprint: localFingerprint,
+			SyncVersion: syncConfigVersion,
+			Strict:      localStrict,
+			Host:        localHost,
+			Content:     localContent,
 		}
 		log.Printf("Netplay sync config host->peer: sending strict=%d host=%d fingerprint=%q",
 			len(localStrict), len(localHost), localFingerprint)
@@ -571,8 +559,8 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 			return nil, Error("Synchronization error")
 		}
 		guestPayload := *reply.Handshake
-		log.Printf("Netplay sync config peer->host ack: strict=%d host=%d fingerprint=%q",
-			len(guestPayload.Strict), len(guestPayload.Host), guestPayload.ContentFingerprint)
+		log.Printf("Netplay sync config peer->host ack: strict=%d host=%d",
+			len(guestPayload.Strict), len(guestPayload.Host))
 		if guestPayload.SyncVersion != syncConfigVersion {
 			return nil, Error("Sync config version mismatch")
 		}
@@ -582,7 +570,7 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 		if err := validateStrictCompatibility(localStrict, guestPayload.Strict, false); err != nil {
 			return nil, err
 		}
-		if err := validateContentFingerprint(localFingerprint, guestPayload.ContentFingerprint); err != nil {
+		if err := compareContent(localContent, guestPayload.Content); err != nil {
 			return nil, err
 		}
 		if err := s.beginSessionOverride("netplay", localStrict, localHost, localFingerprint); err != nil {
@@ -599,14 +587,14 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 		return nil, Error("Synchronization error")
 	}
 	hostPayload := *message.Handshake
-	log.Printf("Netplay sync config host->peer received: strict=%d host=%d fingerprint=%q",
-		len(hostPayload.Strict), len(hostPayload.Host), hostPayload.ContentFingerprint)
+	log.Printf("Netplay sync config host->peer received: strict=%d host=%d",
+		len(hostPayload.Strict), len(hostPayload.Host))
 
 	guestPayload := SyncHandshake{
-		SyncVersion:        syncConfigVersion,
-		Strict:             localStrict,
-		Host:               localHost,
-		ContentFingerprint: localFingerprint,
+		SyncVersion: syncConfigVersion,
+		Strict:      localStrict,
+		Host:        localHost,
+		Content:     localContent,
 	}
 	sendGuestPayload := func() error {
 		log.Printf("Netplay sync config peer->host ack: sending strict=%d host=%d fingerprint=%q",
@@ -632,13 +620,13 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 		}
 		return nil, err
 	}
-	if err := validateContentFingerprint(localFingerprint, hostPayload.ContentFingerprint); err != nil {
+	if err := compareContent(localContent, hostPayload.Content); err != nil {
 		if werr := sendGuestPayload(); werr != nil {
 			return nil, werr
 		}
 		return nil, err
 	}
-	if err := s.beginSessionOverride("netplay", hostPayload.Strict, hostPayload.Host, hostPayload.ContentFingerprint); err != nil {
+	if err := s.beginSessionOverride("netplay", hostPayload.Strict, hostPayload.Host, localFingerprint); err != nil {
 		return nil, err
 	}
 
@@ -673,11 +661,7 @@ func (s *System) beginReplaySession(rf *ReplayFile) error {
 }
 
 func roomGame() string {
-	hash := fnv.New64a()
-	if text, err := LoadText(sys.motif.Files.Select); err == nil {
-		hash.Write([]byte(strings.ReplaceAll(text, "\r\n", "\n")))
-	}
-	return fmt.Sprintf("%s-%x", Version, hash.Sum64())
+	return Version + "-" + currentContentID()
 }
 
 func steamIDString(id uint64) lua.LString {

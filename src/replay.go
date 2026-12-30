@@ -193,6 +193,9 @@ func (rf *ReplayFile) startWatching() bool {
 	if !rf.watching {
 		rf.watching = true
 		err := rf.useHeader(rf.watch.header)
+		if err == nil && rf.contentFingerprint != contentID {
+			err = Error("The host has different game files")
+		}
 		if err == nil {
 			err = sys.beginReplaySession(rf)
 		}
@@ -273,6 +276,7 @@ type spectator struct {
 }
 
 func newSpectator(host string, port int) (*spectator, error) {
+	currentContent()
 	link, err := dialHost(host, port, netlink.Spectator)
 	if err != nil {
 		return nil, err

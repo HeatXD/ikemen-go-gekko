@@ -217,6 +217,7 @@ type spectatorRequest struct {
 }
 
 type NetConnection struct {
+	content        map[string]uint64
 	link           *netlink.Link
 	host           bool
 	remote         byte
@@ -245,7 +246,7 @@ type NetConnection struct {
 }
 
 func NewNetConnection() *NetConnection {
-	return &NetConnection{reader: NewInputReader(), spectators: sys.cfg.Netplay.Spectators}
+	return &NetConnection{reader: NewInputReader(), spectators: sys.cfg.Netplay.Spectators, content: currentContent()}
 }
 
 func (nc *NetConnection) Accept(port int) (err error) {

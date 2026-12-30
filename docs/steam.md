@@ -27,8 +27,8 @@ Friends can join from an invite or from the Steam friends list. Accepting an inv
 menus, during offline matches, and when the game is not running yet. The number of players in a room is
 2 plus `Spectators` in the `save/config.ini` of the player who opened it.
 
-Games are told apart by their version and their `select.def`, so rooms of other games that share an app
-ID are not listed, and an invite to a room of another version shows an error.
+Games are told apart by their engine version and a hash of their game files. Rooms of other games or older
+copies are not listed, and an invite to one shows an error.
 
 Screenpacks can place and name the items with `menu.itemname.<menu>.steamquick`, `steamfind` and
 `steamhost`. The texts of the room screens are in `[Title Info]`, and `connecting.font` sets their font:
@@ -58,7 +58,5 @@ The command line also needs `-p1` and `-p2`, see [netplay.md](netplay.md#playing
 ## Before you release
 
 - Ship the Steam library, but not `steam_appid.txt`.
-- Change something in `select.def` with every update, for example a comment with your version number.
-  Rooms are only kept apart by the engine version and that file, so old and new copies of your game
-  would meet and desync.
+- Tell players to update. Old and new copies of your game cannot play each other when the game files differ.
 - Test with two Steam accounts on two computers: host, invite, quick match and watch.
