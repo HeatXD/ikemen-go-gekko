@@ -1,7 +1,7 @@
 # Netplay in Lua
 
 The menus already use all of this. You only need it for your own screens or modes. Every function is
-described where it is registered in `src/script.go`.
+described where it is registered in `src/script.go` or `src/script_steam.go`.
 
 ## Netplay
 

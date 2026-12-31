@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - src/script.go
+      - src/script_steam.go
       - .github/scripts/generate_script_wiki.py
       - .github/workflows/update-script-wiki.yml
   workflow_dispatch:
@@ -50,7 +51,7 @@ jobs:
       - name: Update Lua wiki page
         run: |
           python .github/scripts/generate_script_wiki.py \
-            --source src/script.go \
+            --source src/script.go src/script_steam.go \
             --wiki-page "wiki/${WIKI_PAGE}"
 
       - name: Commit and push wiki update

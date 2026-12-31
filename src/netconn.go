@@ -1,12 +1,8 @@
 package main
 
 import (
-	"bytes"
-	"compress/flate"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"math"
 	"os"
@@ -56,95 +52,6 @@ type netMessage struct {
 	Total        int            `json:"total,omitempty"`
 	Live         bool           `json:"live,omitempty"`
 	Frames       []byte         `json:"frames,omitempty"`
-}
-
-type netInput struct {
-	bits InputBits
-	axes [6]int8
-}
-
-type netFrame [netPlayers]netInput
-
-func (in netInput) encode() []byte {
-	out := binary.LittleEndian.AppendUint16(make([]byte, 0, netInputSize), uint16(in.bits))
-	for _, axis := range in.axes {
-		out = append(out, byte(axis))
-	}
-	return out
-}
-
-func decodeNetFrame(data []byte) (frame netFrame) {
-	for i := range frame {
-		if len(data) < netInputSize {
-			break
-		}
-		frame[i].bits = InputBits(binary.LittleEndian.Uint16(data))
-		for j := range frame[i].axes {
-			frame[i].axes[j] = int8(data[2+j])
-		}
-		data = data[netInputSize:]
-	}
-	return
-}
-
-func (f *netFrame) keys(controller int) [14]bool {
-	if controller >= 0 && controller < len(sys.inputRemap) {
-		if i := sys.inputRemap[controller]; i >= 0 && i < len(f) {
-			return f[i].bits.BitsToKeys()
-		}
-	}
-	return [14]bool{}
-}
-
-func (f *netFrame) analog(controller int) [6]int8 {
-	if controller >= 0 && controller < len(sys.inputRemap) {
-		if i := sys.inputRemap[controller]; i >= 0 && i < len(f) {
-			return f[i].axes
-		}
-	}
-	return [6]int8{}
-}
-
-func (f *netFrame) anyButton() bool {
-	for i := range f {
-		if f[i].bits&IB_anybutton != 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func packFrames(frames []netFrame) []byte {
-	var out bytes.Buffer
-	w, _ := flate.NewWriter(&out, flate.BestSpeed)
-	for _, frame := range frames {
-		for _, in := range frame {
-			w.Write(in.encode())
-		}
-	}
-	w.Close()
-	return out.Bytes()
-}
-
-func unpackFrames(data []byte) ([]netFrame, error) {
-	raw, err := io.ReadAll(io.LimitReader(flate.NewReader(bytes.NewReader(data)), maxSegmentFrames*netFrameSize+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > maxSegmentFrames*netFrameSize {
-		return nil, Error("too many frames")
-	}
-	frames := make([]netFrame, 0, len(raw)/netFrameSize)
-	for ; len(raw) >= netFrameSize; raw = raw[netFrameSize:] {
-		frames = append(frames, decodeNetFrame(raw))
-	}
-	return frames, nil
-}
-
-func readLocalInput(reader *InputReader, in int) (out netInput) {
-	out.bits.KeysToBits(reader.LocalInput(in))
-	out.axes = reader.LocalAnalogInput(in)
-	return
 }
 
 type netSegment struct {
@@ -209,11 +116,6 @@ func gameSessionConfig(window int, limitedSaving, desyncDetection bool) gekko.Co
 		LimitedSaving:    limitedSaving,
 		DesyncDetection:  desyncDetection,
 	}
-}
-
-type spectatorRequest struct {
-	peer    byte
-	message netMessage
 }
 
 type NetConnection struct {
@@ -441,83 +343,6 @@ func receiveNetMessage(link *netlink.Link, peer byte) (message netMessage, ok bo
 		err = json.Unmarshal(data, &message)
 	}
 	return
-}
-
-func (nc *NetConnection) serveSpectators() {
-	peers := nc.link.Peers(netlink.Spectator)
-	for _, peer := range peers {
-		for {
-			message, ok, err := receiveNetMessage(nc.link, peer)
-			if !ok || err != nil {
-				break
-			}
-			nc.request(peer, message)
-		}
-	}
-	pending := nc.requests[:0]
-	for _, request := range nc.requests {
-		connected := bytes.IndexByte(peers, request.peer) >= 0
-		if connected && !nc.answerSpectator(request.peer, request.message) {
-			pending = append(pending, request)
-		}
-	}
-	nc.requests = pending
-}
-
-func (nc *NetConnection) request(peer byte, message netMessage) {
-	for i := range nc.requests {
-		if nc.requests[i].peer == peer {
-			nc.requests[i].message = message
-			return
-		}
-	}
-	nc.requests = append(nc.requests, spectatorRequest{peer, message})
-}
-
-func (nc *NetConnection) answerSpectator(peer byte, message netMessage) bool {
-	switch message.Kind {
-	case msgWatch:
-		if nc.header == nil {
-			return false
-		}
-		nc.send(peer, netMessage{Kind: msgHeader, Header: nc.header})
-	case msgWant:
-		if message.Segment < 0 || message.From < 0 {
-			return true
-		}
-		if message.Segment >= len(nc.segments) {
-			return false
-		}
-		seg := nc.segments[message.Segment]
-		reply := netMessage{
-			Kind:         msgSegment,
-			Segment:      message.Segment,
-			Seed:         seg.seed,
-			PreMatchTime: seg.preMatchTime,
-			Match:        seg.match,
-		}
-		switch {
-		case seg.done:
-			reply.From = Min(message.From, len(seg.frames))
-			reply.Total = len(seg.frames)
-			reply.Frames = packFrames(seg.frames[reply.From:])
-		case message.To >= 0:
-			if nc.confirmed < message.To || len(seg.frames) <= message.To || message.From > message.To {
-				return false
-			}
-			reply.Kind = msgFrames
-			reply.From = message.From
-			reply.Frames = packFrames(seg.frames[message.From : message.To+1])
-		default:
-			if nc.session == nil || !nc.started || nc.session.AddSpectator(peer) < 0 {
-				return false
-			}
-			reply.Live = true
-			reply.Total = int(nc.epoch)
-		}
-		nc.send(peer, reply)
-	}
-	return true
 }
 
 func (nc *NetConnection) receive(kind string) (netMessage, error) {

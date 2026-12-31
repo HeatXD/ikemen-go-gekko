@@ -11,8 +11,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-
-	lua "github.com/yuin/gopher-lua"
 )
 
 const (
@@ -658,22 +656,4 @@ func (s *System) beginReplaySession(rf *ReplayFile) error {
 	}
 	log.Printf("Replay strict compatibility check: OK")
 	return s.beginSessionOverride("replay", rf.strictSettings, rf.hostSettings, rf.contentFingerprint)
-}
-
-func roomGame() string {
-	return Version + "-" + currentContentID()
-}
-
-func steamIDString(id uint64) lua.LString {
-	if id == 0 {
-		return ""
-	}
-	return lua.LString(strconv.FormatUint(id, 10))
-}
-
-func errorString(err error) lua.LString {
-	if err == nil {
-		return ""
-	}
-	return lua.LString(err.Error())
 }

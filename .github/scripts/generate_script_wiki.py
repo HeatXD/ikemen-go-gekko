@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Update the Lua wiki page from Lua API docblocks in src/script.go.
+Update the Lua wiki page from Lua API docblocks in src/script.go and src/script_steam.go.
 
 Patches the existing wiki page in place:
-- Embedded functions from systemScriptInit()
+- Embedded functions from systemScriptInit() and steamScriptInit()
 - Trigger Redirection names from triggerRedirection()
 - Trigger Functions names from triggerFunctions()
 
@@ -12,7 +12,7 @@ Function signatures are synthesised from the `@function` name and the ordered
 
 Example:
     python3 .github/scripts/generate_script_wiki.py \
-      --source src/script.go \
+      --source src/script.go src/script_steam.go \
       --wiki-page wiki/Lua.md
 """
 
@@ -82,27 +82,27 @@ TAG_RE = re.compile(r'^@(?P<tag>[A-Za-z_][A-Za-z0-9_]*)(?:\[(?P<modifier>[^\]]+)
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Update the Lua wiki page from src/script.go Lua docs.")
-    parser.add_argument("--source", required=True, help="Path to src/script.go")
+    parser.add_argument("--source", required=True, nargs="+", help="Paths to src/script.go and src/script_steam.go")
     parser.add_argument("--wiki-page", required=True, help="Path to the existing wiki page markdown file")
     args = parser.parse_args()
 
-    source_path = pathlib.Path(args.source)
     wiki_page_path = pathlib.Path(args.wiki_page)
 
-    source_text = source_path.read_text(encoding="utf-8")
+    source_text = "\n".join(pathlib.Path(path).read_text(encoding="utf-8") for path in args.source)
     wiki_text = wiki_page_path.read_text(encoding="utf-8")
 
-    system_body, system_body_offset = extract_function_body(source_text, "systemScriptInit")
     trigger_redirection_body, trigger_redirection_body_offset = extract_function_body(source_text, "triggerRedirection")
     trigger_functions_body, trigger_functions_body_offset = extract_function_body(source_text, "triggerFunctions")
 
     system_entries = [
         parse_registered_function(call)
+        for scope_name in ("systemScriptInit", "steamScriptInit")
+        for body, body_offset in [extract_function_body(source_text, scope_name)]
         for call in extract_lua_register_calls(
-            system_body,
-            scope_name="systemScriptInit",
+            body,
+            scope_name=scope_name,
             source_text=source_text,
-            base_offset=system_body_offset,
+            base_offset=body_offset,
         )
     ]
     documented_entries = [entry for entry in system_entries if entry.docblock]
