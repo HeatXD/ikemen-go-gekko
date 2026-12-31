@@ -44,11 +44,11 @@ type Config struct {
 	IniFile        *ini.File
 	DefaultOnlyIni *ini.File
 	Common         struct {
-		Air     map[string][]string `ini:"map:^(?i)Air[0-9]*$" lua:"Air" sync:"host"`
-		Cmd     map[string][]string `ini:"map:^(?i)Cmd[0-9]*$" lua:"Cmd" sync:"host"`
-		Const   map[string][]string `ini:"map:^(?i)Const[0-9]*$" lua:"Const" sync:"host"`
-		States  map[string][]string `ini:"map:^(?i)States[0-9]*$" lua:"States" sync:"host"`
-		Fx      map[string][]string `ini:"map:^(?i)Fx[0-9]*$" lua:"Fx" sync:"host"`
+		Air     map[string][]string `ini:"map:^(?i)Air[0-9]*$" lua:"Air" sync:"strict"`
+		Cmd     map[string][]string `ini:"map:^(?i)Cmd[0-9]*$" lua:"Cmd" sync:"strict"`
+		Const   map[string][]string `ini:"map:^(?i)Const[0-9]*$" lua:"Const" sync:"strict"`
+		States  map[string][]string `ini:"map:^(?i)States[0-9]*$" lua:"States" sync:"strict"`
+		Fx      map[string][]string `ini:"map:^(?i)Fx[0-9]*$" lua:"Fx" sync:"strict"`
 		Modules map[string][]string `ini:"map:^(?i)Modules[0-9]*$" lua:"Modules" sync:"strict"`
 		Lua     map[string][]string `ini:"map:^(?i)Lua[0-9]*$" lua:"Lua" sync:"strict"`
 	} `ini:"Common"`
