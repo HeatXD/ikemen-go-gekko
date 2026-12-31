@@ -220,115 +220,148 @@ local function betterRoom(current)
 	return nil
 end
 
+local function joinRoom(visit, id)
+	steamRoomLeave()
+	visit.id, visit.own = id, id == nil
+	visit.message, visit.lastMatch = '', nil
+	visit.entered, visit.ready, visit.found = false, false, false
+	visit.item, visit.timer = 1, 0
+	if visit.own then
+		visit.err = steamRoomCreate(visit.type, visit.quick)
+	else
+		visit.err = steamRoomJoin(id, visit.quick)
+	end
+end
+
+local function followInvite(visit)
+	local invite = takeSteamInvite()
+	if invite ~= '' and invite ~= visit.id and invite ~= getSteamRoom().id then
+		visit.type, visit.quick = 'friends', nil
+		joinRoom(visit, invite)
+	end
+end
+
+local function currentRoom(visit)
+	local room = {id = '', members = {}}
+	if visit.err == '' then
+		room, visit.err = getSteamRoom()
+	end
+	if visit.err ~= '' and visit.quick and not visit.own then
+		joinRoom(visit, nil)
+		return {id = '', members = {}}
+	end
+	return room
+end
+
+local function startMatch(visit, room, seat)
+	visit.lastMatch = room.match
+	if seat <= 2 and not visit.entered then
+		steamRoomResult(room.match, 3 - seat)
+	else
+		visit.message = playMatch(room, seat)
+	end
+end
+
+local function lookForOpponent(visit, room)
+	visit.timer = visit.timer + 1
+	if not visit.quick or #room.members ~= 1 then
+		visit.found = false
+		return
+	end
+	if visit.timer % searchInterval == 0 then
+		steamRoomSearch()
+		visit.found = true
+	end
+	local better = visit.found and betterRoom(room) or nil
+	if better ~= nil then
+		joinRoom(visit, better)
+	end
+end
+
+local function roomActions(room, seat)
+	local actions = {}
+	if room.playing then
+		if seat > 2 then
+			table.insert(actions, 'roomwatch')
+		end
+	elseif seat <= 2 then
+		table.insert(actions, room.members[seat].ready and 'roomunready' or 'roomgetready')
+	end
+	table.insert(actions, 'roominvitefriends')
+	table.insert(actions, 'roomleave')
+	return actions
+end
+
+local function drawRoom(visit, room, actions)
+	local rows = memberRows(room)
+	for i, action in ipairs(actions) do
+		table.insert(rows, {y = 178 + i * 12, left = label(action), selected = i == visit.item, dim = i ~= visit.item})
+	end
+	local footer = visit.message
+	if footer == '' and #room.members == 1 then
+		footer = label(visit.quick and 'roomquickwait' or 'roomalone')
+	end
+	draw(label('roomtitle'), rows, footer)
+end
+
+local function runAction(visit, action)
+	visit.message = ''
+	if action == 'roomwatch' then
+		visit.lastMatch = nil
+	elseif action == 'roominvitefriends' then
+		if not steamRoomInvite() then
+			visit.message = label('roomoverlay')
+		end
+	elseif action ~= 'roomleave' then
+		steamRoomReady(action == 'roomgetready')
+	end
+	return action ~= 'roomleave'
+end
+
+local function stayInRoom(visit, room, seat)
+	if visit.quick and not visit.ready then
+		steamRoomReady(true)
+	end
+	visit.ready = true
+	if room.playing and room.match ~= visit.lastMatch then
+		startMatch(visit, room, seat)
+	end
+	visit.entered = true
+	lookForOpponent(visit, room)
+	local actions = roomActions(room, seat)
+	visit.item = moveCursor(visit.item, #actions)
+	drawRoom(visit, room, actions)
+	if cancelled() then
+		return false
+	end
+	return not confirmed() or runAction(visit, actions[visit.item])
+end
+
 function rooms.enter(options)
 	main.f_waitForPreloads(true)
 	main.f_default()
-	local id, own, message, lastMatch, entered, ready, item, timer, found, failed
-	local function join(target)
-		steamRoomLeave()
-		id = target
-		own = target == nil
-		message, lastMatch, entered, ready, item, timer, found = '', nil, false, false, 1, 0, false
-		if own then
-			return steamRoomCreate(options.type, options.quick)
-		end
-		return steamRoomJoin(id, options.quick)
-	end
-	local err = join(options.id)
-	while true do
-		local invite = takeSteamInvite()
-		if invite ~= '' and invite ~= id and invite ~= getSteamRoom().id then
-			options = {type = 'friends'}
-			err = join(invite)
-		end
-		local room = {id = '', members = {}}
-		if err == '' then
-			room, err = getSteamRoom()
-		end
-		if err ~= '' and options.quick and not own then
-			err = join(nil)
-			room = {id = '', members = {}}
-		end
-		if err ~= '' then
-			failed = err
-			break
-		end
+	local visit = {type = options.type, quick = options.quick}
+	local failed = ''
+	local staying = true
+	joinRoom(visit, options.id)
+	while staying do
+		followInvite(visit)
+		local room = currentRoom(visit)
 		local seat = findSeat(room)
-		if room.id == '' or seat == nil then
+		if visit.err ~= '' then
+			failed = visit.err
+			staying = false
+		elseif room.id == '' or seat == nil then
 			draw(label('roomtitle'), {}, label('roomenter'))
-			if cancelled() then
-				break
-			end
+			staying = not cancelled()
 		else
-			if options.quick and not ready then
-				steamRoomReady(true)
-			end
-			ready = true
-			if room.playing and room.match ~= lastMatch then
-				lastMatch = room.match
-				if seat <= 2 and not entered then
-					steamRoomResult(room.match, 3 - seat)
-				else
-					message = playMatch(room, seat)
-				end
-			end
-			entered = true
-			timer = timer + 1
-			if options.quick and #room.members == 1 then
-				if timer % searchInterval == 0 then
-					steamRoomSearch()
-					found = true
-				end
-				local better = found and betterRoom(room) or nil
-				if better ~= nil then
-					err = join(better)
-				end
-			else
-				found = false
-			end
-			local actions = {}
-			if room.playing then
-				if seat > 2 then
-					table.insert(actions, 'roomwatch')
-				end
-			elseif seat <= 2 then
-				table.insert(actions, room.members[seat].ready and 'roomunready' or 'roomgetready')
-			end
-			table.insert(actions, 'roominvitefriends')
-			table.insert(actions, 'roomleave')
-			item = moveCursor(item, #actions)
-			local rows = memberRows(room)
-			for i, action in ipairs(actions) do
-				table.insert(rows, {y = 178 + i * 12, left = label(action), selected = i == item, dim = i ~= item})
-			end
-			local footer = message
-			if footer == '' and #room.members == 1 then
-				footer = label(options.quick and 'roomquickwait' or 'roomalone')
-			end
-			draw(label('roomtitle'), rows, footer)
-			if cancelled() then
-				break
-			elseif confirmed() then
-				message = ''
-				local action = actions[item]
-				if action == 'roomleave' then
-					break
-				elseif action == 'roomwatch' then
-					lastMatch = nil
-				elseif action == 'roominvitefriends' then
-					if not steamRoomInvite() then
-						message = label('roomoverlay')
-					end
-				else
-					steamRoomReady(action == 'roomgetready')
-				end
-			end
+			staying = stayInRoom(visit, room, seat)
 		end
 	end
 	steamRoomLeave()
 	resetKey()
 	main.f_default()
-	return failed or ''
+	return failed
 end
 
 function rooms.warn(err)
