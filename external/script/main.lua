@@ -2975,7 +2975,7 @@ function main.f_start()
 	for i, suffix in ipairs(motif[main.group].menu.itemname_order) do
 		for j, c in ipairs(main.f_strsplit('_', suffix)) do --split using "_" delimiter
 			--exceptions for expanding the menu table
-			if steamItems[c] ~= nil and getSteamID() == '' then --skip Steam items when it is not available
+			if steamItems[c] ~= nil and getSteamID() == '' then
 				t_skipGroup[c] = true
 				break
 			elseif motif[main.group].menu.itemname[suffix] == '' and c ~= 'server' then --items and groups without displayname are skipped
@@ -3027,7 +3027,6 @@ function main.f_start()
 				end
 			end
 			lastNum = j
-			--add Steam items the motif does not declare
 			if c == 'serverhost' and getSteamID() ~= '' then
 				for _, name in ipairs({'steamquick', 'steamfind', 'steamhost'}) do
 					if not steamDeclared[name] then
