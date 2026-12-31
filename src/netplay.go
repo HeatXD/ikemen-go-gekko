@@ -524,59 +524,76 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 	if s.netplayOverride.Active {
 		return s.currentReplayHeader(), nil
 	}
-
-	localStrict, err := collectSyncSettings(&s.cfg, syncStrict)
+	strict, err := collectSyncSettings(&s.cfg, syncStrict)
 	if err != nil {
 		return nil, err
 	}
-	localHost, err := collectSyncSettings(&s.cfg, syncHost)
+	host, err := collectSyncSettings(&s.cfg, syncHost)
 	if err != nil {
 		return nil, err
 	}
-	localContent := nc.content
-	localFingerprint := contentID
-
+	local := &SyncHandshake{SyncVersion: syncConfigVersion, Strict: strict, Host: host, Content: nc.content}
 	if nc.host {
-		hostPayload := SyncHandshake{
-			SyncVersion: syncConfigVersion,
-			Strict:      localStrict,
-			Host:        localHost,
-			Content:     localContent,
-		}
-		log.Printf("Netplay sync config host->peer: sending strict=%d host=%d fingerprint=%q",
-			len(localStrict), len(localHost), localFingerprint)
-		if err := nc.send(nc.remote, netMessage{Kind: msgConfig, Handshake: &hostPayload}); err != nil {
-			return nil, err
-		}
-
-		reply, err := nc.receive(msgConfig)
-		if err != nil {
-			return nil, err
-		}
-		if reply.Handshake == nil {
-			return nil, Error("Synchronization error")
-		}
-		guestPayload := *reply.Handshake
-		log.Printf("Netplay sync config peer->host ack: strict=%d host=%d",
-			len(guestPayload.Strict), len(guestPayload.Host))
-		if guestPayload.SyncVersion != syncConfigVersion {
-			return nil, Error("Sync config version mismatch")
-		}
-		if err := validateHostSignature(localHost, guestPayload.Host); err != nil {
-			return nil, err
-		}
-		if err := validateStrictCompatibility(localStrict, guestPayload.Strict, false); err != nil {
-			return nil, err
-		}
-		if err := compareContent(localContent, guestPayload.Content); err != nil {
-			return nil, err
-		}
-		if err := s.beginSessionOverride("netplay", localStrict, localHost, localFingerprint); err != nil {
-			return nil, err
-		}
-		return s.currentReplayHeader(), nil
+		err = s.offerNetplayConfig(nc, local)
+	} else {
+		err = s.acceptNetplayConfig(nc, local)
 	}
+	if err != nil {
+		return nil, err
+	}
+	return s.currentReplayHeader(), nil
+}
 
+func (s *System) offerNetplayConfig(nc *NetConnection, local *SyncHandshake) error {
+	if err := nc.sendHandshake(local); err != nil {
+		return err
+	}
+	remote, err := nc.receiveHandshake()
+	if err != nil {
+		return err
+	}
+	if err := local.check(remote); err != nil {
+		return err
+	}
+	return s.beginSessionOverride("netplay", local.Strict, local.Host, contentID)
+}
+
+func (s *System) acceptNetplayConfig(nc *NetConnection, local *SyncHandshake) error {
+	remote, err := nc.receiveHandshake()
+	if err != nil {
+		return err
+	}
+	if err := local.check(remote); err != nil {
+		if sendErr := nc.sendHandshake(local); sendErr != nil {
+			return sendErr
+		}
+		return err
+	}
+	if err := s.beginSessionOverride("netplay", remote.Strict, remote.Host, contentID); err != nil {
+		return err
+	}
+	return nc.sendHandshake(local)
+}
+
+func (h *SyncHandshake) check(remote *SyncHandshake) error {
+	if remote.SyncVersion != h.SyncVersion {
+		return Error("Sync config version mismatch")
+	}
+	if err := validateHostSignature(h.Host, remote.Host); err != nil {
+		return err
+	}
+	if err := validateStrictCompatibility(h.Strict, remote.Strict, false); err != nil {
+		return err
+	}
+	return compareContent(h.Content, remote.Content)
+}
+
+func (nc *NetConnection) sendHandshake(local *SyncHandshake) error {
+	log.Printf("Netplay sync config sent: strict=%d host=%d fingerprint=%q", len(local.Strict), len(local.Host), contentID)
+	return nc.send(nc.remote, netMessage{Kind: msgConfig, Handshake: local})
+}
+
+func (nc *NetConnection) receiveHandshake() (*SyncHandshake, error) {
 	message, err := nc.receive(msgConfig)
 	if err != nil {
 		return nil, err
@@ -584,55 +601,8 @@ func (s *System) synchronizeNetplayConfig(nc *NetConnection) (*ReplayHeader, err
 	if message.Handshake == nil {
 		return nil, Error("Synchronization error")
 	}
-	hostPayload := *message.Handshake
-	log.Printf("Netplay sync config host->peer received: strict=%d host=%d",
-		len(hostPayload.Strict), len(hostPayload.Host))
-
-	guestPayload := SyncHandshake{
-		SyncVersion: syncConfigVersion,
-		Strict:      localStrict,
-		Host:        localHost,
-		Content:     localContent,
-	}
-	sendGuestPayload := func() error {
-		log.Printf("Netplay sync config peer->host ack: sending strict=%d host=%d fingerprint=%q",
-			len(guestPayload.Strict), len(guestPayload.Host), localFingerprint)
-		return nc.send(nc.remote, netMessage{Kind: msgConfig, Handshake: &guestPayload})
-	}
-
-	if hostPayload.SyncVersion != syncConfigVersion {
-		if err := sendGuestPayload(); err != nil {
-			return nil, err
-		}
-		return nil, Error("Sync config version mismatch")
-	}
-	if err := validateHostSignature(localHost, hostPayload.Host); err != nil {
-		if werr := sendGuestPayload(); werr != nil {
-			return nil, werr
-		}
-		return nil, err
-	}
-	if err := validateStrictCompatibility(localStrict, hostPayload.Strict, false); err != nil {
-		if werr := sendGuestPayload(); werr != nil {
-			return nil, werr
-		}
-		return nil, err
-	}
-	if err := compareContent(localContent, hostPayload.Content); err != nil {
-		if werr := sendGuestPayload(); werr != nil {
-			return nil, werr
-		}
-		return nil, err
-	}
-	if err := s.beginSessionOverride("netplay", hostPayload.Strict, hostPayload.Host, localFingerprint); err != nil {
-		return nil, err
-	}
-
-	if err := sendGuestPayload(); err != nil {
-		return nil, err
-	}
-
-	return s.currentReplayHeader(), nil
+	log.Printf("Netplay sync config received: strict=%d host=%d", len(message.Handshake.Strict), len(message.Handshake.Host))
+	return message.Handshake, nil
 }
 
 func (s *System) beginReplaySession(rf *ReplayFile) error {
