@@ -1361,7 +1361,7 @@ local function addOrderChar(mode, order, ref)
 	table.insert(main.t_orderChars[mode][order], ref)
 end
 
-function main.f_addChar(line, playable, loading, slot)
+function main.f_addChar(line, playable, loading, slot, personal)
 	table.insert(main.t_selChars, {})
 	local row = #main.t_selChars
 	local slot = slot or false
@@ -1382,7 +1382,7 @@ function main.f_addChar(line, playable, loading, slot)
 			end
 			c = c:gsub('\\', '/')
 			c = tostring(c)
-			addChar(c, line)
+			addChar(c, line, personal)
 			if c:lower() == 'skipslot' then
 				main.t_selChars[row].skip = 1
 				playable = false
@@ -1722,7 +1722,7 @@ end
 
 --add Training char if defined and not included in select.def
 if gameOption('Config.TrainingChar') ~= '' and main.t_charDef[gameOption('Config.TrainingChar'):lower()] == nil then
-	main.f_addChar(gameOption('Config.TrainingChar') .. ', order = 0, ordersurvival = 0, exclude = 1', false, true)
+	main.f_addChar(gameOption('Config.TrainingChar') .. ', order = 0, ordersurvival = 0, exclude = 1', false, true, false, true)
 end
 
 --add remaining character parameters

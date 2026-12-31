@@ -4671,6 +4671,7 @@ func (bk *RoundStartBackup) Restore() {
 }
 
 type SelectChar struct {
+	personal      bool
 	def           string
 	name          string
 	lifebarname   string

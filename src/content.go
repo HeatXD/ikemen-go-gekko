@@ -92,8 +92,8 @@ func (l *contentList) addCharacter(def string) {
 func listContent() []*contentFile {
 	l := &contentList{seen: make(map[string]bool)}
 	for i := range sys.sel.charlist {
-		if def := sys.sel.charlist[i].def; def != "" {
-			l.addCharacter(def)
+		if char := &sys.sel.charlist[i]; char.def != "" && !char.personal {
+			l.addCharacter(char.def)
 		}
 	}
 	for i := range sys.sel.stagelist {

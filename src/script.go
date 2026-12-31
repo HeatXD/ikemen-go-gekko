@@ -973,8 +973,10 @@ func systemScriptInit(l *lua.LState) {
 		@function addChar
 		@tparam string defpath Path to the character `.def` file (relative to `chars/` or absolute).
 		@tparam[opt] string params Optional comma-separated parameter string (from select.def)
+		@tparam[opt=false] boolean personal The character comes from the local settings, so online play does not compare it.
 		@treturn boolean success `true` if the character was added successfully, `false` otherwise.*/
 		if sc := sys.sel.AddChar(strArg(l, 1)); sc != nil {
+			sc.personal = !nilArg(l, 3) && boolArg(l, 3)
 			if !nilArg(l, 2) {
 				entries := SplitAndTrim(StripComment(strArg(l, 2)), ",")
 				if sc.scp == nil {
