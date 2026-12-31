@@ -14,6 +14,7 @@ srcFiles=src/resources/defaultConfig.ini \
 	src/compiler.go \
 	src/compiler_functions.go \
 	src/config.go \
+	src/content.go \
 	src/dllsearch_windows.go \
 	src/fightscreen.go \
 	src/font.go \
@@ -29,7 +30,9 @@ srcFiles=src/resources/defaultConfig.ini \
 	src/motif.go \
 	src/music.go \
 	src/netconn.go \
+	src/netinput.go \
 	src/netplay.go \
+	src/netspectate.go \
 	src/rect.go \
 	src/render.go \
 	src/render_gl33.go \
@@ -38,12 +41,15 @@ srcFiles=src/resources/defaultConfig.ini \
 	src/replay.go \
 	src/rollback.go \
 	src/script.go \
+	src/script_steam.go \
 	src/select_params.go \
 	src/sound.go \
 	src/sound_xm.go \
+	src/spectator.go \
 	src/stage.go \
 	src/state.go \
 	src/state_clone.go \
+	src/state_memory.go \
 	src/stats.go \
 	src/stdout_windows.go \
 	src/storyboard.go \
@@ -56,8 +62,11 @@ srcFiles=src/resources/defaultConfig.ini \
 	src/util_raw.go \
 	src/util_windows.go \
 	src/video_ffmpeg.go \
+	src/window_thread.go \
+	src/window_thread_windows.go \
 	$(wildcard gekko/*) \
-	$(wildcard netlink/*)
+	$(wildcard netlink/*) \
+	$(wildcard steam/*)
 	
 
 # Windows 64-bit target
