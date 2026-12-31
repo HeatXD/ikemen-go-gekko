@@ -1,10 +1,12 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"fmt"
 	"hash/crc32"
 	"hash/fnv"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -59,7 +61,7 @@ func (l *contentList) add(group, name, path string) {
 }
 
 func (l *contentList) addFile(group, path string) {
-	if zip, archive, _ := IsZipPath(path); zip {
+	if zipped, archive, _ := IsZipPath(path); zipped {
 		path = archive
 	}
 	if info, err := os.Stat(path); err == nil && !info.IsDir() {
@@ -80,7 +82,7 @@ func (l *contentList) addFolder(group, folder string) {
 
 func (l *contentList) addCharacter(def string) {
 	folder := filepath.Dir(def)
-	if zip, archive, _ := IsZipPath(def); zip {
+	if zipped, archive, _ := IsZipPath(def); zipped {
 		l.addFile(contentName(archive), archive)
 	} else if base := contentName(folder); base == "chars" || base == "data" || base == "." {
 		l.addFile(contentName(def), def)
@@ -131,14 +133,53 @@ func listContent() []*contentFile {
 }
 
 func hashContent(path string) uint32 {
+	if strings.EqualFold(filepath.Ext(path), ".zip") {
+		return hashZip(path)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return 0
 	}
-	if !strings.EqualFold(filepath.Ext(path), ".zip") {
-		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+	return hashText(0, data)
+}
+
+func hashText(hash uint32, data []byte) uint32 {
+	return crc32.Update(hash, contentTable, bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")))
+}
+
+func hashZip(path string) uint32 {
+	archive, err := zip.OpenReader(path)
+	if err != nil {
+		return 0
 	}
-	return crc32.Checksum(data, contentTable)
+	defer archive.Close()
+	var entries []*zip.File
+	for _, entry := range archive.File {
+		extension := strings.ToLower(filepath.Ext(entry.Name))
+		if contentExtensions[extension] && extension != ".zip" && !entry.FileInfo().IsDir() {
+			entries = append(entries, entry)
+		}
+	}
+	sort.SliceStable(entries, func(i, j int) bool { return contentName(entries[i].Name) < contentName(entries[j].Name) })
+	hash := uint32(0)
+	for _, entry := range entries {
+		data, err := readZipEntry(entry)
+		if err != nil {
+			return 0
+		}
+		hash = crc32.Update(hash, contentTable, []byte(contentName(entry.Name)+"\n"))
+		hash = hashText(hash, data)
+	}
+	return hash
+}
+
+func readZipEntry(entry *zip.File) ([]byte, error) {
+	reader, err := entry.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	return io.ReadAll(reader)
 }
 
 func contentHashes(files []*contentFile) map[string]uint64 {
