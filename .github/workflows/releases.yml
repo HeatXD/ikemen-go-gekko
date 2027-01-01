@@ -179,6 +179,7 @@ jobs:
     if: ${{ github.actor != 'dependabot[bot]' }}
     needs: tag
     strategy:
+      fail-fast: false
       matrix:
         cfg:
           - runner_os: windows
@@ -198,7 +199,7 @@ jobs:
             target: ''
             build_target: Linux
           - runner_os: macos
-            os: macos-14 # macos-13
+            os: macos-15
             goos: darwin
             goarch: arm64 # amd64
             bin: Ikemen_GO_MacOSARM # Ikemen_GO_MacOS
@@ -233,22 +234,22 @@ jobs:
         if: ${{ matrix.cfg.runner_os == 'windows' }}
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           path-type: inherit
           install: >-
             git
             make
             diffutils
-            mingw-w64-x86_64-pkg-config
-            mingw-w64-x86_64-toolchain
-            mingw-w64-x86_64-bzip2
-            mingw-w64-x86_64-nasm
-            mingw-w64-x86_64-tools-git
-            mingw-w64-x86_64-SDL2
-            mingw-w64-x86_64-yasm
-            mingw-w64-x86_64-libxmp
+            mingw-w64-ucrt-x86_64-pkg-config
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-bzip2
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-tools
+            mingw-w64-ucrt-x86_64-SDL2
+            mingw-w64-ucrt-x86_64-libxmp
       - name: Prepare Vulkan SDK
+        if: ${{ matrix.cfg.runner_os != 'windows' }}
         uses: humbletim/setup-vulkan-sdk@v1.2.1
         with:
           vulkan-query-version: 1.4.304.1
@@ -293,7 +294,9 @@ jobs:
           LIBVPX_LICENSE="https://raw.githubusercontent.com/webmproject/libvpx/${LIBVPX_REV}/LICENSE"
 
           LIBXMP_README="https://raw.githubusercontent.com/libxmp/libxmp/master/README"
-          SDL2_LICENSE="https://raw.githubusercontent.com/libsdl-org/SDL/main/LICENSE.txt"
+          SDL2_LICENSE="https://raw.githubusercontent.com/libsdl-org/SDL/SDL2/LICENSE.txt"
+          SDL3_LICENSE="https://raw.githubusercontent.com/libsdl-org/SDL/main/LICENSE.txt"
+          SDL2_COMPAT_LICENSE="https://raw.githubusercontent.com/libsdl-org/sdl2-compat/main/LICENSE.txt"
 
           {
             echo "============================="
@@ -343,13 +346,43 @@ jobs:
             echo "-------------------------------------"
             curl -fsSL "$LIBXMP_README"
             echo
-            echo "Section 6: SDL2 and Notices"
-            echo "---------------------------"
+            echo "Section 6: SDL and Notices"
+            echo "--------------------------"
             echo "Upstream: https://github.com/libsdl-org/SDL"
             echo
-            echo "SDL2 LICENSE (zlib):"
-            echo "--------------------"
-            curl -fsSL "$SDL2_LICENSE"
+            if [ "${{ matrix.cfg.runner_os }}" = "windows" ] || [ "${{ matrix.cfg.runner_os }}" = "macos" ]; then
+              echo "The bundled SDL2 library is sdl2-compat (https://github.com/libsdl-org/sdl2-compat),"
+              echo "which provides the SDL2 API on top of the bundled SDL3 library."
+              echo
+              echo "6.1 SDL3 LICENSE (zlib):"
+              echo "------------------------"
+              curl -fsSL "$SDL3_LICENSE"
+              echo
+              echo "6.2 sdl2-compat LICENSE (zlib):"
+              echo "-------------------------------"
+              curl -fsSL "$SDL2_COMPAT_LICENSE"
+              echo
+            else
+              echo "SDL2 LICENSE (zlib):"
+              echo "--------------------"
+              curl -fsSL "$SDL2_LICENSE"
+              echo
+            fi
+            echo "Section 7: GekkoNet and Notices"
+            echo "-------------------------------"
+            echo "Upstream: https://github.com/HeatXD/GekkoNet"
+            echo
+            cat thirdparty/GekkoNet/LICENSE
+            echo
+            echo "zpp_bits (part of GekkoNet):"
+            echo "----------------------------"
+            cat thirdparty/GekkoNet/GekkoLib/thirdparty/zpp/LICENSE
+            echo
+            echo "Section 8: ENet and Notices"
+            echo "---------------------------"
+            echo "Upstream: https://github.com/zpl-c/enet"
+            echo
+            cat thirdparty/enet/LICENSE
             echo
           } > LICENSES.txt
 
@@ -628,7 +661,7 @@ jobs:
         if: ${{ needs.tag.outputs.releaseKind == 'nightly' || needs.tag.outputs.releaseKind == 'ci-test' }}
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.IKEMEN_TOKEN }}
+          GH_TOKEN: ${{ secrets.IKEMEN_TOKEN || github.token }}
         run: |
           set -euo pipefail
 
@@ -672,7 +705,7 @@ jobs:
         if: ${{ needs.tag.outputs.releaseKind == 'tagged' }}
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.IKEMEN_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.IKEMEN_TOKEN || github.token }}
         working-directory: notes-source
         run: |
           set -euo pipefail
@@ -691,7 +724,7 @@ jobs:
       - name: Publish release
         uses: ncipollo/release-action@v1.21.0
         with:
-          token: ${{ secrets.IKEMEN_TOKEN }}
+          token: ${{ secrets.IKEMEN_TOKEN || github.token }}
 
           artifactErrorsFailBuild: true
           artifacts: "release-assets/*"
