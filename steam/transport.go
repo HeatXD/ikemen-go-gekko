@@ -1,3 +1,5 @@
+//go:build !nosteam
+
 package steam
 
 // #include "steam.h"

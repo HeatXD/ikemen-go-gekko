@@ -1,3 +1,5 @@
+//go:build !nosteam
+
 #include "steam.h"
 #include <stdio.h>
 #include <string.h>

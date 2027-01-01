@@ -1,3 +1,5 @@
+//go:build !nosteam
+
 package steam
 
 /*
@@ -15,14 +17,6 @@ import (
 	"unsafe"
 
 	"golang.org/x/exp/slices"
-)
-
-type RoomType int
-
-const (
-	Private RoomType = iota
-	FriendsOnly
-	Public
 )
 
 const (
@@ -44,30 +38,6 @@ const (
 	pingTextSize  = 1024
 	manageTime    = 200 * time.Millisecond
 )
-
-type Member struct {
-	ID    uint64
-	Name  string
-	Ready bool
-}
-
-type Room struct {
-	ID      uint64
-	Owner   uint64
-	Match   int
-	Playing bool
-	Members []Member
-}
-
-type FoundRoom struct {
-	ID      uint64
-	Name    string
-	Members int
-	Limit   int
-	Ping    int
-	Playing bool
-	Quick   bool
-}
 
 type lobbyState struct {
 	id        C.uint64_t

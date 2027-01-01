@@ -1,3 +1,5 @@
+//go:build !nosteam
+
 package steam
 
 import (
@@ -9,11 +11,6 @@ import (
 )
 
 const seatTimeout = 30 * time.Second
-
-type Result struct {
-	Match  int
-	Winner int
-}
 
 type seat struct {
 	id     uint64

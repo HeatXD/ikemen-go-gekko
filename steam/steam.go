@@ -1,3 +1,5 @@
+//go:build !nosteam
+
 package steam
 
 /*
@@ -18,9 +20,6 @@ import (
 )
 
 var (
-	ErrNotInstalled = errors.New("the Steam library is not next to the game")
-	ErrNotRunning   = errors.New("Steam is not available")
-
 	mu          sync.Mutex
 	running     bool
 	listeners   = make(map[C.uint32_t]*transport)
