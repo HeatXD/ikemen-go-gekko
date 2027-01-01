@@ -105,6 +105,17 @@ FFMPEG_REBUILT=0
 APP_VERSION="${APP_VERSION:-nightly}"
 APP_BUILDTIME="${APP_BUILDTIME:-$(date '+%Y.%m.%d')}"
 
+# ---- Steam support
+BUILD_STEAM="${BUILD_STEAM:-yes}"   # yes|no
+case "$BUILD_STEAM" in
+	yes) GO_TAGS="" ;;
+	no)  GO_TAGS="nosteam" ;;
+	*)
+		echo "ERROR: BUILD_STEAM must be yes or no, not '$BUILD_STEAM'." >&2
+		exit 1
+	;;
+esac
+
 # --- Always pause on Windows on exit (covers success and failure) ----------
 pause_always_windows() {
 	local status="${1:-0}"
@@ -1131,15 +1142,15 @@ function build() {
 	# On macOS we require MoltenVK for the Vulkan renderer
 	require_moltenvk
 
-	echo "==> Building Go binary (this may take a while)..."
+	echo "==> Building Go binary (BUILD_STEAM=$BUILD_STEAM, this may take a while)..."
 
 	# Android has slightly different steps.
 	if [[ "$GOOS" == "android" ]]; then
-		go build -buildmode=c-shared -trimpath -v -tags=android,gles2 \
+		go build -buildmode=c-shared -trimpath -v -tags="android,gles2${GO_TAGS:+,$GO_TAGS}" \
 		-ldflags="-s -w -X 'main.Version=${APP_VERSION}' -X 'main.BuildTime=${APP_BUILDTIME}' -X 'runtime.godebugDefault=asyncpreemptoff=1,sigaltstack=0'" \
 		-o "$OUTDIR/$binName" ./src
 	else
-		go build -trimpath -v \
+		go build -trimpath -v -tags="$GO_TAGS" \
 		-ldflags "-s -w -X 'main.Version=${APP_VERSION}' -X 'main.BuildTime=${APP_BUILDTIME}'" \
 		-o "$OUTDIR/$binName" ./src
 	fi
@@ -1151,6 +1162,7 @@ function build() {
 	# For Android, optionally build the APK via ikemen-droid
 	build_android_apk
 
+	go version -m "$OUTDIR/$binName" | grep -- "-tags" || true
 	echo "==> Build successful"
 	echo "    Binary: $OUTDIR/$binName"
 	[[ -d "$LIBDIR" ]] && echo "    Runtime libs (if any): $LIBDIR/"
@@ -1173,15 +1185,15 @@ function buildWin() {
 	# Prefer our delay-libs first so -lavcodec resolves delay-load flavor
 	export CGO_LDFLAGS="-L$PWD/$DELAYLIB_DIR ${deps_libs} ${CGO_LDFLAGS:-}"
 
-	echo "==> Building Go binary (this may take a while)..."
+	echo "==> Building Go binary (BUILD_STEAM=$BUILD_STEAM, this may take a while)..."
 	if [[ "${DEBUG_BUILD:-}" -eq 1 ]]; then
 		# Console subsystem: keep a terminal for logs/panics while debugging
-		go build -trimpath -v \
+		go build -trimpath -v -tags="$GO_TAGS" \
 		  -ldflags "-s -w -X 'main.Version=${APP_VERSION}' -X 'main.BuildTime=${APP_BUILDTIME}'" \
 		  -o "$OUTDIR/$binName" ./src
 	else
 		# GUI subsystem: hides console window
-		go build -trimpath -v \
+		go build -trimpath -v -tags="$GO_TAGS" \
 		  -ldflags "-H windowsgui -s -w -X 'main.Version=${APP_VERSION}' -X 'main.BuildTime=${APP_BUILDTIME}'" \
 		  -o "$OUTDIR/$binName" ./src
 	fi
@@ -1193,6 +1205,7 @@ function buildWin() {
 	# Clean embedded resource object
 	rm -f src/rsrc_windows.syso 2>/dev/null || true
 
+	go version -m "$OUTDIR/$binName" | grep -- "-tags" || true
 	echo "==> Build successful (Windows)"
 	echo "    Binary: $OUTDIR/$binName"
 	[[ -d "$LIBDIR" ]] && echo "    Runtime DLLs: $LIBDIR/"

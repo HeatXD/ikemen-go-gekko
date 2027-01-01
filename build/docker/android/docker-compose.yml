@@ -26,6 +26,7 @@ services:
       CGO_ENABLED: "1"
       APP_VERSION: "${APP_VERSION:-docker-test}"
       APP_BUILDTIME: "${APP_BUILDTIME:-2026.01.13}"
+      BUILD_STEAM: "${BUILD_STEAM:-yes}"
       # Build APK automatically (default is 1, but make it explicit in compose)
       BUILD_ANDROID_APK: "${BUILD_ANDROID_APK:-1}"
     command: >
