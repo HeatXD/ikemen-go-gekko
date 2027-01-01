@@ -23,6 +23,11 @@ on:
         type: boolean
         required: false
         default: true
+      publish:
+        description: 'Publish a release. When off, the run only builds.'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -181,6 +186,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        version: [steam, nosteam]
         cfg:
           - runner_os: windows
             os: windows-2022
@@ -394,6 +400,7 @@ jobs:
           GOOS: ${{ matrix.cfg.goos }}
           GOARCH: ${{ matrix.cfg.goarch }}
           CGO_ENABLED: "1"
+          BUILD_STEAM: ${{ matrix.version == 'steam' && 'yes' || 'no' }}
           APP_VERSION: ${{ needs.tag.outputs.version }}
           APP_BUILDTIME: ${{ needs.tag.outputs.buildTime }}
         run: |
@@ -410,6 +417,7 @@ jobs:
         env:
           # Build APK is optional but enabled by default. If disabled, we skip this entire step.
           BUILD_ANDROID_APK: ${{ (github.event_name != 'workflow_dispatch' || github.event.inputs.buildAndroidApk != 'false') && '1' || '0' }}
+          BUILD_STEAM: ${{ matrix.version == 'steam' && 'yes' || 'no' }}
           APP_VERSION: ${{ needs.tag.outputs.version }}
           APP_BUILDTIME: ${{ needs.tag.outputs.buildTime }}
         run: |
@@ -435,6 +443,7 @@ jobs:
           GOOS: ${{ matrix.cfg.goos }}
           GOARCH: ${{ matrix.cfg.goarch }}
           CGO_ENABLED: "1"
+          BUILD_STEAM: ${{ matrix.version == 'steam' && 'yes' || 'no' }}
           APP_VERSION: ${{ needs.tag.outputs.version }}
           APP_BUILDTIME: ${{ needs.tag.outputs.buildTime }}
         run: |
@@ -443,7 +452,7 @@ jobs:
           ./build/build.sh ${{ matrix.cfg.build_target }}
 
       - name: Prepare FFmpeg artifacts
-        if: ${{ matrix.cfg.runner_os == 'linux' }}
+        if: ${{ matrix.cfg.runner_os == 'linux' && matrix.version == 'steam' }}
         id: artifacts_ffmpeg
         shell: bash
         run: |
@@ -478,10 +487,10 @@ jobs:
 
             cd deploy
             if [ "${{ needs.tag.outputs.releaseKind }}" = "nightly" ]; then
-              ARTIFACT_NAME=Ikemen_GO-dev-android.zip
+              ARTIFACT_NAME=Ikemen_GO-dev-android-${{ matrix.version }}.zip
               echo "artifact=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
             else
-              ARTIFACT_NAME=Ikemen_GO-${{ needs.tag.outputs.artifactVersion }}-android.zip
+              ARTIFACT_NAME=Ikemen_GO-${{ needs.tag.outputs.artifactVersion }}-android-${{ matrix.version }}.zip
               echo "artifact=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
             fi
             zip -r ../$ARTIFACT_NAME *
@@ -516,7 +525,7 @@ jobs:
                 deploy/
 
           # Pack editable Screenpack sources as a separate release asset.
-          if [ "$RUNNER_OS" = "Linux" ]; then
+          if [ "$RUNNER_OS" = "Linux" ] && [ "${{ matrix.version }}" = "steam" ]; then
             (
               cd Ikemen-GO-Screenpack
               zip -9 -rq ../work.zip work
@@ -560,10 +569,10 @@ jobs:
           fi
 
           if [ "${{ needs.tag.outputs.releaseKind }}" = "nightly" ]; then
-            ARTIFACT_NAME=Ikemen_GO-dev-${{ matrix.cfg.runner_os }}.zip
+            ARTIFACT_NAME=Ikemen_GO-dev-${{ matrix.cfg.runner_os }}-${{ matrix.version }}.zip
             echo "artifact=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
           else
-            ARTIFACT_NAME=Ikemen_GO-${{ needs.tag.outputs.artifactVersion }}-${{ matrix.cfg.runner_os }}.zip
+            ARTIFACT_NAME=Ikemen_GO-${{ needs.tag.outputs.artifactVersion }}-${{ matrix.cfg.runner_os }}-${{ matrix.version }}.zip
             echo "artifact=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
           fi
           if [ "$RUNNER_OS" = "Windows" ]; then
@@ -588,7 +597,7 @@ jobs:
             cp -v "${{ steps.artifacts_ffmpeg.outputs.artifact_ffsrc }}" release-files/
           fi
 
-          if [ "${{ matrix.cfg.runner_os }}" = "linux" ]; then
+          if [ "${{ matrix.cfg.runner_os }}" = "linux" ] && [ "${{ matrix.version }}" = "steam" ]; then
             cp -v work.zip release-files/
           fi
 
@@ -596,13 +605,13 @@ jobs:
         if: ${{ steps.artifacts.outputs.artifact != '' }}
         uses: actions/upload-artifact@v7
         with:
-          name: release-${{ matrix.cfg.runner_os }}
+          name: release-${{ matrix.cfg.runner_os }}-${{ matrix.version }}
           path: release-files/*
           if-no-files-found: error
 
   release:
     name: publish release
-    if: false
+    if: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'workflow_dispatch' || inputs.publish) }}
     needs: [tag, build]
     runs-on: ubuntu-latest
     steps:
