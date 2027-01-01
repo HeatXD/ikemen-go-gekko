@@ -2,6 +2,9 @@
 
 Steam support is optional. Without the Steam library next to the game, nothing changes.
 
+Releases come in two versions: `steam`, and `nosteam` without any Steam code. To build the second one
+yourself, run the build script with `BUILD_STEAM=no`.
+
 ## Setup
 
 1. Download the [Steamworks SDK](https://partner.steamgames.com/downloads/list) (1.65 is tested).
