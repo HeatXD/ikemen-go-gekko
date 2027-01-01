@@ -602,7 +602,7 @@ jobs:
 
   release:
     name: publish release
-    if: ${{ github.actor != 'dependabot[bot]' }}
+    if: false
     needs: [tag, build]
     runs-on: ubuntu-latest
     steps:
