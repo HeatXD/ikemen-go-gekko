@@ -506,22 +506,13 @@ jobs:
           fi
 
           # 2) Bring in runtime assets
-          git clone https://github.com/ikemen-engine/Ikemen-GO-Screenpack.git
-          cp -r data font external \
-                Ikemen-GO-Screenpack/chars \
-                Ikemen-GO-Screenpack/data \
-                Ikemen-GO-Screenpack/font \
-                Ikemen-GO-Screenpack/sound \
-                Ikemen-GO-Screenpack/stages \
-                Ikemen-GO-Screenpack/video \
-                deploy/
+          bash build/screenpack.sh deploy
+          cp -r data font external deploy/
 
           # Pack editable Screenpack sources as a separate release asset.
           if [ "$RUNNER_OS" = "Linux" ] && [ "${{ matrix.version }}" = "steam" ]; then
-            (
-              cd Ikemen-GO-Screenpack
-              zip -9 -rq ../work.zip work
-            )
+            bash build/screenpack.sh screenpack sources
+            mv screenpack/work.zip .
           fi
 
           # 3) Include readme

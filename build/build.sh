@@ -80,8 +80,6 @@ MSYS_PREFIX="${MINGW_PREFIX:-/ucrt64}"
 MSYS_ENV_STAMP="$BUILDDIR/.msys-env"
 
 # Screenpack assets
-SCREENPACK_REPO="${SCREENPACK_REPO:-https://github.com/ikemen-engine/Ikemen-GO-Screenpack.git}"
-SCREENPACK_REF="${SCREENPACK_REF:-master}"
 SCREENPACK_DIR="$REPO_ROOT/$BUILDDIR/screenpack"
 
 # Android APK packaging (ikemen-droid)
@@ -784,26 +782,15 @@ download_file() {
 }
 
 ensure_screenpack() {
-	mkdir -p "$(dirname "$SCREENPACK_DIR")"
-	if [[ ! -d "$SCREENPACK_DIR/.git" ]]; then
-		rm -rf "$SCREENPACK_DIR"
-		echo "==> Cloning Elecbyte screenpack: $SCREENPACK_REPO ($SCREENPACK_REF) -> $SCREENPACK_DIR"
-		git clone --depth=1 -b "$SCREENPACK_REF" "$SCREENPACK_REPO" "$SCREENPACK_DIR"
-	else
-		echo "==> Updating Elecbyte screenpack in $SCREENPACK_DIR ($SCREENPACK_REF)"
-		( cd "$SCREENPACK_DIR" \
-			&& git fetch --depth=1 origin "$SCREENPACK_REF" \
-			&& git checkout -f FETCH_HEAD )
-	fi
-	# Avoid "dubious ownership" on volume mounts
-	git config --system --add safe.directory "$SCREENPACK_DIR" >/dev/null 2>&1 || true
+	echo "==> Downloading the screenpack -> $SCREENPACK_DIR"
+	bash "$REPO_ROOT/build/screenpack.sh" "$SCREENPACK_DIR"
 }
 
 ensure_android_runtime_assets() {
 	[[ "$GOOS" != "android" ]] && return 0
 
 	# The Android APK must ship with the same runtime assets as desktop releases.
-	# If the engine repo doesn't contain them (CI), pull from the Elecbyte screenpack.
+	# If the engine repo doesn't contain them (CI), use the screenpack from the 1.0 release.
 	ensure_screenpack
 
 	# external/gamecontrollerdb.txt (referenced by Android manifest)
@@ -976,7 +963,7 @@ function stage_android_apk_assets() {
 		src="$REPO_ROOT/$p"
 		dst="$assets_dir/$p"
 
-		# If not present in the engine repo, fall back to the Elecbyte screenpack clone.
+		# If not present in the engine repo, fall back to the downloaded screenpack.
 		if [[ ! -e "$src" && -n "$screenpack" && -e "$screenpack/$p" ]]; then
 			src="$screenpack/$p"
 		fi
