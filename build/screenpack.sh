@@ -11,7 +11,12 @@ download() {
 mkdir -p "$1"
 cd "$1"
 download Ikemen_GO-v1.0.0-linux.zip release.zip cc533c1a2ab84d63cbf9126d9dcb3f2dcc1a41c6206f2da419b0c91084f193e4
-unzip -qo release.zip -d release
+if command -v unzip >/dev/null; then
+	unzip -qo release.zip -d release
+else
+	mkdir -p release
+	"$SYSTEMROOT/System32/tar.exe" -xf release.zip -C release
+fi
 cp -r release/{chars,data,font,sound,stages,video} .
 rm -r release release.zip
 
