@@ -204,14 +204,6 @@ jobs:
             glibc: '2.13'
             target: ''
             build_target: Linux
-          - runner_os: macos
-            os: macos-15
-            goos: darwin
-            goarch: arm64 # amd64
-            bin: Ikemen_GO_MacOSARM # Ikemen_GO_MacOS
-            glibc: ''
-            target: '10.7'
-            build_target: MacOSARM # MacOS
           - runner_os: android
             os: ubuntu-22.04
             goos: android
