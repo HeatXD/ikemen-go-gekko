@@ -16,9 +16,10 @@ const (
 )
 
 type Member struct {
-	ID    uint64
-	Name  string
-	Ready bool
+	ID       uint64
+	Name     string
+	Ready    bool
+	Watching bool
 }
 
 type Room struct {
@@ -33,6 +34,7 @@ type FoundRoom struct {
 	ID      uint64
 	Name    string
 	Members int
+	Players int
 	Limit   int
 	Ping    int
 	Playing bool

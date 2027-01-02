@@ -26,8 +26,9 @@ func steamScriptInit(l *lua.LState) {
 		/*Get the current Steam room.
 		@function getSteamRoom
 		@treturn table room `id` and `owner` (Steam IDs, empty until known), `match` (number of
-		  the last match), `playing`, and `members`, a list of tables with `id`, `name` and
-		  `ready` in playing order. The first two members play, the others wait their turn.
+		  the last match), `playing`, and `members`, a list of tables with `id`, `name`, `ready`
+		  and `watching` in playing order. The first two members who are not watching play, the
+		  others wait their turn. Members who only watch are at the end.
 		@treturn string error Empty when there is no error.*/
 		room, err := steam.CurrentRoom()
 		members := l.NewTable()
@@ -36,6 +37,7 @@ func steamScriptInit(l *lua.LState) {
 			entry.RawSetString("id", steamIDString(member.ID))
 			entry.RawSetString("name", lua.LString(member.Name))
 			entry.RawSetString("ready", lua.LBool(member.Ready))
+			entry.RawSetString("watching", lua.LBool(member.Watching))
 			members.Append(entry)
 		}
 		tbl := l.NewTable()
@@ -51,8 +53,9 @@ func steamScriptInit(l *lua.LState) {
 	luaRegister(l, "getSteamRooms", func(*lua.LState) int {
 		/*Get the rooms found by the last `steamRoomSearch`, nearest first.
 		@function getSteamRooms
-		@treturn table rooms List of tables with `id`, `name`, `members`, `limit`, `ping`
-		  (estimated milliseconds, `-1` when unknown), `playing` and `quick`.
+		@treturn table rooms List of tables with `id`, `name`, `members`, `players` (members
+		  who do not only watch), `limit`, `ping` (estimated milliseconds, `-1` when unknown),
+		  `playing` and `quick`.
 		@treturn boolean searching `true` while a search is running.*/
 		found, searching := steam.FoundRooms()
 		rooms := l.NewTable()
@@ -61,6 +64,7 @@ func steamScriptInit(l *lua.LState) {
 			entry.RawSetString("id", steamIDString(room.ID))
 			entry.RawSetString("name", lua.LString(room.Name))
 			entry.RawSetString("members", lua.LNumber(room.Members))
+			entry.RawSetString("players", lua.LNumber(room.Players))
 			entry.RawSetString("limit", lua.LNumber(room.Limit))
 			entry.RawSetString("ping", lua.LNumber(room.Ping))
 			entry.RawSetString("playing", lua.LBool(room.Playing))
@@ -133,6 +137,13 @@ func steamScriptInit(l *lua.LState) {
 		@treturn string error Empty when the search was started.*/
 		l.Push(errorString(steam.SearchRooms(roomGame())))
 		return 1
+	})
+	luaRegister(l, "steamRoomWatch", func(*lua.LState) int {
+		/*Choose whether the local player only watches the matches in the room or stands in line to play.
+		@function steamRoomWatch
+		@tparam boolean watching*/
+		steam.SetWatching(boolArg(l, 1))
+		return 0
 	})
 	luaRegister(l, "takeSteamInvite", func(*lua.LState) int {
 		/*Get the lobby the player accepted an invite to, once.

@@ -26,6 +26,8 @@ The first two players in a room play when both are ready. The others watch, and 
 The winner stays and the next in line replaces the loser. Quitting a match counts as losing it. When
 others are waiting, a player who is not ready within 30 seconds moves to the back of the line.
 
+**Spectate only** takes a player out of the line, so they watch every match until they pick **Join the line**.
+
 Friends can join from an invite or from the Steam friends list. Accepting an invite works from the
 menus, during offline matches, and when the game is not running yet. The number of players in a room is
 2 plus `Spectators` in the `save/config.ini` of the player who opened it.

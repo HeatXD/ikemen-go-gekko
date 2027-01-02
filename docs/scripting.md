@@ -64,6 +64,7 @@ Requests return an error text, which is empty when all is well. The answer comes
 | `steamRoomJoin(id)`, `steamRoomLeave()` | Join or leave. |
 | `getSteamRoom()` | The current room with its `members`, and an error text. |
 | `steamRoomReady(true)` | Ready for the next match. |
+| `steamRoomWatch(true)` | Only watch, or stand in line again with `false`. |
 | `steamRoomResult(match, winner)` | Both players report who won: `1`, `2`, or `0` for nobody. |
 | `steamRoomInvite()` | Open the Steam invite window. |
 | `hasSteamInvite()`, `takeSteamInvite()` | Check for an accepted invite, then get its room ID. |
@@ -77,7 +78,7 @@ if getSteamID() ~= '' then
 end
 ```
 
-When `getSteamRoom()` says `playing`, the first two members connect to each other. The second argument
+When `getSteamRoom()` says `playing`, the first two members connect to each other. Members with `watching` set never play. The second argument
 marks it as a room match:
 
 - The first member hosts with `enterNetPlay('steam', true)`.

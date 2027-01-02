@@ -13,9 +13,10 @@ import (
 const seatTimeout = 30 * time.Second
 
 type seat struct {
-	id     uint64
-	ready  int
-	result Result
+	id       uint64
+	watching bool
+	ready    int
+	result   Result
 }
 
 type room struct {
@@ -81,13 +82,14 @@ func decodeResult(text string) (r Result) {
 }
 
 func (r room) seats(members []seat) (queue []uint64) {
-	for _, id := range r.queue {
-		if slices.IndexFunc(members, func(s seat) bool { return s.id == id }) >= 0 {
+	for i, id := range r.queue {
+		seated := r.playing && i < 2
+		if slices.IndexFunc(members, func(s seat) bool { return s.id == id && (seated || !s.watching) }) >= 0 {
 			queue = append(queue, id)
 		}
 	}
 	for _, s := range members {
-		if !slices.Contains(queue, s.id) {
+		if !s.watching && !slices.Contains(queue, s.id) {
 			queue = append(queue, s.id)
 		}
 	}

@@ -22,6 +22,8 @@ func CurrentRoom() (Room, error) { return Room{}, ErrNotRunning }
 
 func SetReady(ready bool) {}
 
+func SetWatching(watching bool) {}
+
 func ReportResult(result Result) {}
 
 func SearchRooms(game string) error { return ErrNotRunning }

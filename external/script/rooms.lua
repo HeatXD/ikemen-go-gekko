@@ -129,10 +129,29 @@ end
 local function findSeat(room)
 	for i, member in ipairs(room.members) do
 		if member.id == getSteamID() then
-			return i
+			return member.watching and math.max(i, 3) or i
 		end
 	end
 	return nil
+end
+
+local function isWatching(room)
+	for _, member in ipairs(room.members) do
+		if member.id == getSteamID() then
+			return member.watching
+		end
+	end
+	return false
+end
+
+local function countPlayers(room)
+	local count = 0
+	for _, member in ipairs(room.members) do
+		if not member.watching then
+			count = count + 1
+		end
+	end
+	return count
 end
 
 local function playMatch(room, seat)
@@ -181,6 +200,9 @@ local function playMatch(room, seat)
 end
 
 local function status(room, seat, member)
+	if member.watching then
+		return label('roomwatching')
+	end
 	if seat <= 2 then
 		if room.playing then
 			return label('roomplaying')
@@ -199,9 +221,9 @@ local function memberRows(room)
 		end
 		table.insert(rows, {
 			y = 34 + i * 12,
-			left = (i <= 2 and 'P' or '') .. i .. '  ' .. member.name,
+			left = (member.watching and '-' or (i <= 2 and 'P' or '') .. i) .. '  ' .. member.name,
 			right = status(room, i, member),
-			dim = i > 2,
+			dim = member.watching or i > 2,
 		})
 	end
 	return rows
@@ -213,7 +235,7 @@ local function betterRoom(current)
 		return nil
 	end
 	for _, room in ipairs(found) do
-		if room.members == 1 and room.id ~= current.id and (not room.quick or olderRoom(room.id, current.id)) then
+		if room.players == 1 and room.members < room.limit and room.id ~= current.id and (not room.quick or olderRoom(room.id, current.id)) then
 			return room.id
 		end
 	end
@@ -262,9 +284,9 @@ local function startMatch(visit, room, seat)
 	end
 end
 
-local function lookForOpponent(visit, room)
+local function lookForOpponent(visit, room, seat)
 	visit.timer = visit.timer + 1
-	if not visit.quick or #room.members ~= 1 then
+	if not visit.quick or seat ~= 1 or countPlayers(room) ~= 1 then
 		visit.found = false
 		return
 	end
@@ -287,19 +309,22 @@ local function roomActions(room, seat)
 	elseif seat <= 2 then
 		table.insert(actions, room.members[seat].ready and 'roomunready' or 'roomgetready')
 	end
+	if not room.playing or seat > 2 then
+		table.insert(actions, isWatching(room) and 'roomjoinline' or 'roomspectate')
+	end
 	table.insert(actions, 'roominvitefriends')
 	table.insert(actions, 'roomleave')
 	return actions
 end
 
-local function drawRoom(visit, room, actions)
+local function drawRoom(visit, room, seat, actions)
 	local rows = memberRows(room)
 	for i, action in ipairs(actions) do
-		table.insert(rows, {y = 178 + i * 12, left = label(action), selected = i == visit.item, dim = i ~= visit.item})
+		table.insert(rows, {y = 170 + i * 12, left = label(action), selected = i == visit.item, dim = i ~= visit.item})
 	end
 	local footer = visit.message
-	if footer == '' and #room.members == 1 then
-		footer = label(visit.quick and 'roomquickwait' or 'roomalone')
+	if footer == '' and countPlayers(room) < 2 then
+		footer = label(visit.quick and seat == 1 and 'roomquickwait' or 'roomalone')
 	end
 	draw(label('roomtitle'), rows, footer)
 end
@@ -308,6 +333,8 @@ local function runAction(visit, action)
 	visit.message = ''
 	if action == 'roomwatch' then
 		visit.lastMatch = nil
+	elseif action == 'roomspectate' or action == 'roomjoinline' then
+		steamRoomWatch(action == 'roomspectate')
 	elseif action == 'roominvitefriends' then
 		if not steamRoomInvite() then
 			visit.message = label('roomoverlay')
@@ -327,10 +354,10 @@ local function stayInRoom(visit, room, seat)
 		startMatch(visit, room, seat)
 	end
 	visit.entered = true
-	lookForOpponent(visit, room)
+	lookForOpponent(visit, room, seat)
 	local actions = roomActions(room, seat)
 	visit.item = moveCursor(visit.item, #actions)
-	drawRoom(visit, room, actions)
+	drawRoom(visit, room, seat, actions)
 	if cancelled() then
 		return false
 	end
@@ -465,7 +492,7 @@ function rooms.quick()
 	end
 	local best
 	for _, room in ipairs(found) do
-		if room.members > 0 and room.members < room.limit and (best == nil or room.members < best.members) then
+		if room.players > 0 and room.members < room.limit and (best == nil or room.players < best.players) then
 			best = room
 		end
 	end

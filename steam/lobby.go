@@ -26,6 +26,7 @@ const (
 	quickKey  = "quick"
 	roomKey   = "room"
 	readyKey  = "ready"
+	watchKey  = "watch"
 	resultKey = "result"
 
 	enterNotFound = 2
@@ -100,6 +101,20 @@ func SetReady(ready bool) {
 			value = strconv.Itoa(decodeRoom(lobbyData(lobby.id, roomKey)).match + 1)
 		}
 		setMemberData(lobby.id, readyKey, value)
+	})
+}
+
+func SetWatching(watching bool) {
+	call(func() {
+		if lobby.id == 0 {
+			return
+		}
+		value := ""
+		if watching {
+			value = "1"
+			setMemberData(lobby.id, readyKey, "")
+		}
+		setMemberData(lobby.id, watchKey, value)
 	})
 }
 
@@ -250,7 +265,7 @@ func (s *lobbyState) manage() {
 	var members []seat
 	for _, id := range lobbyMembers(s.id) {
 		ready, _ := strconv.Atoi(memberData(s.id, id, readyKey))
-		members = append(members, seat{uint64(id), ready, decodeResult(memberData(s.id, id, resultKey))})
+		members = append(members, seat{uint64(id), isWatching(s.id, id), ready, decodeResult(memberData(s.id, id, resultKey))})
 	}
 	before := lobbyData(s.id, roomKey)
 	if after := s.keeper.update(decodeRoom(before), members, time.Now()).encode(); after != before {
@@ -269,19 +284,32 @@ func (s *lobbyState) current() Room {
 	ids := lobbyMembers(s.id)
 	members := make([]seat, len(ids))
 	for i, id := range ids {
-		members[i].id = uint64(id)
+		members[i].id, members[i].watching = uint64(id), isWatching(s.id, id)
 	}
 	if !state.playing {
 		state.queue = state.seats(members)
 	}
-	for _, id := range state.queue {
+	add := func(id uint64, watching bool) {
 		current.Members = append(current.Members, Member{
-			ID:    id,
-			Name:  cleanName(C.GoString(C.steam_name(C.uint64_t(id)))),
-			Ready: memberData(s.id, C.uint64_t(id), readyKey) == strconv.Itoa(state.match+1),
+			ID:       id,
+			Name:     cleanName(C.GoString(C.steam_name(C.uint64_t(id)))),
+			Ready:    !watching && memberData(s.id, C.uint64_t(id), readyKey) == strconv.Itoa(state.match+1),
+			Watching: watching,
 		})
 	}
+	for _, id := range state.queue {
+		add(id, false)
+	}
+	for _, member := range members {
+		if member.watching && !slices.Contains(state.queue, member.id) {
+			add(member.id, true)
+		}
+	}
 	return current
+}
+
+func isWatching(id, member C.uint64_t) bool {
+	return memberData(id, member, watchKey) != ""
 }
 
 func findRooms(count int) (rooms []FoundRoom) {
@@ -291,13 +319,15 @@ func findRooms(count int) (rooms []FoundRoom) {
 			continue
 		}
 		location := C.CString(lobbyData(id, pingKey))
+		state := decodeRoom(lobbyData(id, roomKey))
 		rooms = append(rooms, FoundRoom{
 			ID:      uint64(id),
 			Name:    cleanName(lobbyData(id, nameKey)),
 			Members: int(C.steam_lobby_size(id)),
+			Players: len(state.queue),
 			Limit:   int(C.steam_lobby_limit(id)),
 			Ping:    int(C.steam_estimate_ping(location)),
-			Playing: decodeRoom(lobbyData(id, roomKey)).playing,
+			Playing: state.playing,
 			Quick:   lobbyData(id, quickKey) != "",
 		})
 		C.free(unsafe.Pointer(location))
