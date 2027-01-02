@@ -20,14 +20,15 @@ import (
 )
 
 const (
-	gameKey   = "game"
-	nameKey   = "name"
-	pingKey   = "ping"
-	quickKey  = "quick"
-	roomKey   = "room"
-	readyKey  = "ready"
-	watchKey  = "watch"
-	resultKey = "result"
+	gameKey    = "game"
+	nameKey    = "name"
+	pingKey    = "ping"
+	quickKey   = "quick"
+	roomKey    = "room"
+	readyKey   = "ready"
+	watchKey   = "watch"
+	matchesKey = "matches"
+	resultKey  = "result"
 
 	enterNotFound = 2
 	enterDenied   = 3
@@ -98,17 +99,23 @@ func SetReady(ready bool) {
 		}
 		value := ""
 		if ready {
-			value = strconv.Itoa(decodeRoom(lobbyData(lobby.id, roomKey)).match + 1)
+			state := decodeRoom(lobbyData(lobby.id, roomKey))
+			match := state.matchOf(uint64(C.steam_id()))
+			if match == nil {
+				return
+			}
+			value = strconv.Itoa(match.Number)
 		}
 		setMemberData(lobby.id, readyKey, value)
 	})
 }
 
-func SetWatching(watching bool) {
+func SetWatching(watching bool) (accepted bool) {
 	call(func() {
-		if lobby.id == 0 {
+		if lobby.id == 0 || watching && lobby.otherWatchers() >= int(C.steam_lobby_limit(lobby.id))-2 {
 			return
 		}
+		accepted = true
 		value := ""
 		if watching {
 			value = "1"
@@ -116,6 +123,28 @@ func SetWatching(watching bool) {
 		}
 		setMemberData(lobby.id, watchKey, value)
 	})
+	return accepted
+}
+
+func SetMaxMatches(count int) {
+	call(func() {
+		if lobby.id != 0 && C.steam_lobby_owner(lobby.id) == C.steam_id() {
+			setLobbyData(lobby.id, matchesKey, strconv.Itoa(count))
+		}
+	})
+}
+
+func CalledFrom(match int) (called bool) {
+	call(func() {
+		if match == 0 || lobby.id == 0 || isWatching(lobby.id, C.steam_id()) {
+			return
+		}
+		state := decodeRoom(lobbyData(lobby.id, roomKey))
+		if state.matchOf(uint64(C.steam_id())) != nil {
+			called = slices.IndexFunc(state.matches[:], func(m Match) bool { return m.Number == match && m.Playing }) >= 0
+		}
+	})
+	return called
 }
 
 func ReportResult(result Result) {
@@ -268,44 +297,67 @@ func (s *lobbyState) manage() {
 		members = append(members, seat{uint64(id), isWatching(s.id, id), ready, decodeResult(memberData(s.id, id, resultKey))})
 	}
 	before := lobbyData(s.id, roomKey)
-	if after := s.keeper.update(decodeRoom(before), members, time.Now()).encode(); after != before {
+	if after := s.keeper.update(decodeRoom(before), members, maxMatches(s.id), time.Now()).encode(); after != before {
 		setLobbyData(s.id, roomKey, after)
 	}
 }
 
 func (s *lobbyState) current() Room {
 	state := decodeRoom(lobbyData(s.id, roomKey))
-	current := Room{
-		ID:      uint64(s.id),
-		Owner:   uint64(C.steam_lobby_owner(s.id)),
-		Match:   state.match,
-		Playing: state.playing,
-	}
 	ids := lobbyMembers(s.id)
 	members := make([]seat, len(ids))
 	for i, id := range ids {
 		members[i].id, members[i].watching = uint64(id), isWatching(s.id, id)
 	}
-	if !state.playing {
-		state.queue = state.seats(members)
+	state.tidy(members)
+	current := Room{
+		ID:         uint64(s.id),
+		Owner:      uint64(C.steam_lobby_owner(s.id)),
+		Limit:      int(C.steam_lobby_limit(s.id)),
+		MaxMatches: maxMatches(s.id),
+		Matches:    state.matches,
 	}
-	add := func(id uint64, watching bool) {
-		current.Members = append(current.Members, Member{
-			ID:       id,
-			Name:     cleanName(C.GoString(C.steam_name(C.uint64_t(id)))),
-			Ready:    !watching && memberData(s.id, C.uint64_t(id), readyKey) == strconv.Itoa(state.match+1),
-			Watching: watching,
-		})
+	add := func(id uint64, member Member) {
+		member.ID, member.Name = id, cleanName(C.GoString(C.steam_name(C.uint64_t(id))))
+		current.Members = append(current.Members, member)
 	}
-	for _, id := range state.queue {
-		add(id, false)
+	for i, match := range state.matches {
+		for j, id := range match.Players {
+			if id != 0 {
+				ready := memberData(s.id, C.uint64_t(id), readyKey) == strconv.Itoa(match.Number)
+				add(id, Member{Ready: ready, Match: i + 1, Seat: j + 1})
+			}
+		}
+	}
+	for _, id := range state.line {
+		add(id, Member{})
 	}
 	for _, member := range members {
-		if member.watching && !slices.Contains(state.queue, member.id) {
-			add(member.id, true)
+		if member.watching && state.matchOf(member.id) == nil {
+			add(member.id, Member{Watching: true})
 		}
 	}
 	return current
+}
+
+func maxMatches(id C.uint64_t) int {
+	count, _ := strconv.Atoi(lobbyData(id, matchesKey))
+	if count < 1 {
+		return 1
+	}
+	if count > MaxMatches {
+		return MaxMatches
+	}
+	return count
+}
+
+func (s *lobbyState) otherWatchers() (count int) {
+	for _, id := range lobbyMembers(s.id) {
+		if id != C.steam_id() && isWatching(s.id, id) {
+			count++
+		}
+	}
+	return count
 }
 
 func isWatching(id, member C.uint64_t) bool {
@@ -324,10 +376,10 @@ func findRooms(count int) (rooms []FoundRoom) {
 			ID:      uint64(id),
 			Name:    cleanName(lobbyData(id, nameKey)),
 			Members: int(C.steam_lobby_size(id)),
-			Players: len(state.queue),
+			Players: state.players(),
 			Limit:   int(C.steam_lobby_limit(id)),
 			Ping:    int(C.steam_estimate_ping(location)),
-			Playing: state.playing,
+			Playing: slices.IndexFunc(state.matches[:], func(m Match) bool { return m.Playing }) >= 0,
 			Quick:   lobbyData(id, quickKey) != "",
 		})
 		C.free(unsafe.Pointer(location))

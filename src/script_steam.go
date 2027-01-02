@@ -25,10 +25,12 @@ func steamScriptInit(l *lua.LState) {
 	luaRegister(l, "getSteamRoom", func(*lua.LState) int {
 		/*Get the current Steam room.
 		@function getSteamRoom
-		@treturn table room `id` and `owner` (Steam IDs, empty until known), `match` (number of
-		  the last match), `playing`, and `members`, a list of tables with `id`, `name`, `ready`
-		  and `watching` in playing order. The first two members who are not watching play, the
-		  others wait their turn. Members who only watch are at the end.
+		@treturn table room `id` and `owner` (Steam IDs, empty until known), `limit` (most members),
+		  `maxMatches` (most matches at once), `matches` and `members`. `matches` always has three
+		  tables with `number`, `playing` and `players`, the Steam IDs of both players, empty when
+		  nobody has the place. `members` is a list of tables with `id`, `name`, `ready`, `watching`,
+		  `match` (index in `matches`, `0` while waiting or watching) and `seat` (`1` or `2`). Players
+		  with a match come first, then the line, then the members who only watch.
 		@treturn string error Empty when there is no error.*/
 		room, err := steam.CurrentRoom()
 		members := l.NewTable()
@@ -38,13 +40,28 @@ func steamScriptInit(l *lua.LState) {
 			entry.RawSetString("name", lua.LString(member.Name))
 			entry.RawSetString("ready", lua.LBool(member.Ready))
 			entry.RawSetString("watching", lua.LBool(member.Watching))
+			entry.RawSetString("match", lua.LNumber(member.Match))
+			entry.RawSetString("seat", lua.LNumber(member.Seat))
 			members.Append(entry)
+		}
+		matches := l.NewTable()
+		for _, match := range room.Matches {
+			players := l.NewTable()
+			for _, id := range match.Players {
+				players.Append(steamIDString(id))
+			}
+			entry := l.NewTable()
+			entry.RawSetString("number", lua.LNumber(match.Number))
+			entry.RawSetString("playing", lua.LBool(match.Playing))
+			entry.RawSetString("players", players)
+			matches.Append(entry)
 		}
 		tbl := l.NewTable()
 		tbl.RawSetString("id", steamIDString(room.ID))
 		tbl.RawSetString("owner", steamIDString(room.Owner))
-		tbl.RawSetString("match", lua.LNumber(room.Match))
-		tbl.RawSetString("playing", lua.LBool(room.Playing))
+		tbl.RawSetString("limit", lua.LNumber(room.Limit))
+		tbl.RawSetString("maxMatches", lua.LNumber(room.MaxMatches))
+		tbl.RawSetString("matches", matches)
 		tbl.RawSetString("members", members)
 		l.Push(tbl)
 		l.Push(errorString(err))
@@ -116,6 +133,13 @@ func steamScriptInit(l *lua.LState) {
 		steam.LeaveRoom()
 		return 0
 	})
+	luaRegister(l, "steamRoomMatches", func(*lua.LState) int {
+		/*Choose how many matches the room plays at once. Only works for the owner of the room.
+		@function steamRoomMatches
+		@tparam int count `1` to `3`.*/
+		steam.SetMaxMatches(Clamp(int(numArg(l, 1)), 1, steam.MaxMatches))
+		return 0
+	})
 	luaRegister(l, "steamRoomReady", func(*lua.LState) int {
 		/*Tell the room whether the local player is ready for the next match.
 		@function steamRoomReady
@@ -141,9 +165,10 @@ func steamScriptInit(l *lua.LState) {
 	luaRegister(l, "steamRoomWatch", func(*lua.LState) int {
 		/*Choose whether the local player only watches the matches in the room or stands in line to play.
 		@function steamRoomWatch
-		@tparam boolean watching*/
-		steam.SetWatching(boolArg(l, 1))
-		return 0
+		@tparam boolean watching
+		@treturn boolean accepted `false` when all places for spectators are taken.*/
+		l.Push(lua.LBool(steam.SetWatching(boolArg(l, 1))))
+		return 1
 	})
 	luaRegister(l, "takeSteamInvite", func(*lua.LState) int {
 		/*Get the lobby the player accepted an invite to, once.

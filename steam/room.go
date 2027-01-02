@@ -20,49 +20,68 @@ type seat struct {
 }
 
 type room struct {
-	match   int
-	playing bool
-	queue   []uint64
+	last    int
+	matches [MaxMatches]Match
+	line    []uint64
 }
 
 type turn struct {
-	match   int
-	playing bool
-	first   uint64
-	second  uint64
-	ready   [2]bool
+	match Match
+	ready [2]bool
 }
 
 type roomKeeper struct {
-	turn  turn
-	since time.Time
+	turns [MaxMatches]turn
+	since [MaxMatches]time.Time
 }
 
 func (r room) encode() string {
-	ids := make([]string, len(r.queue))
-	for i, id := range r.queue {
-		ids[i] = strconv.FormatUint(id, 10)
+	parts := []string{strconv.Itoa(r.last)}
+	for _, m := range r.matches {
+		playing := "0"
+		if m.Playing {
+			playing = "1"
+		}
+		parts = append(parts, strconv.Itoa(m.Number)+","+playing+","+encodeIDs(m.Players[:]))
 	}
-	playing := "0"
-	if r.playing {
-		playing = "1"
+	return strings.Join(append(parts, encodeIDs(r.line)), "|")
+}
+
+func encodeIDs(ids []uint64) string {
+	texts := make([]string, len(ids))
+	for i, id := range ids {
+		texts[i] = strconv.FormatUint(id, 10)
 	}
-	return strconv.Itoa(r.match) + "|" + playing + "|" + strings.Join(ids, ",")
+	return strings.Join(texts, ",")
 }
 
 func decodeRoom(text string) (r room) {
 	parts := strings.Split(text, "|")
-	if len(parts) != 3 {
+	if len(parts) != MaxMatches+2 {
 		return r
 	}
-	r.match, _ = strconv.Atoi(parts[0])
-	for _, field := range strings.Split(parts[2], ",") {
-		if id, err := strconv.ParseUint(field, 10, 64); err == nil {
-			r.queue = append(r.queue, id)
+	r.last, _ = strconv.Atoi(parts[0])
+	for i := range r.matches {
+		r.matches[i] = decodeMatch(parts[i+1])
+	}
+	for _, field := range strings.Split(parts[MaxMatches+1], ",") {
+		if id, err := strconv.ParseUint(field, 10, 64); err == nil && id != 0 {
+			r.line = append(r.line, id)
 		}
 	}
-	r.playing = parts[1] == "1" && len(r.queue) >= 2
 	return r
+}
+
+func decodeMatch(text string) (m Match) {
+	fields := strings.Split(text, ",")
+	if len(fields) != 4 {
+		return m
+	}
+	m.Number, _ = strconv.Atoi(fields[0])
+	m.Players[0], _ = strconv.ParseUint(fields[2], 10, 64)
+	m.Players[1], _ = strconv.ParseUint(fields[3], 10, 64)
+	m.Playing = fields[1] == "1" && m.full()
+	return m
 }
 
 func (r Result) encode() string {
@@ -81,92 +100,200 @@ func decodeResult(text string) (r Result) {
 	return r
 }
 
-func (r room) seats(members []seat) (queue []uint64) {
-	for i, id := range r.queue {
-		seated := r.playing && i < 2
-		if slices.IndexFunc(members, func(s seat) bool { return s.id == id && (seated || !s.watching) }) >= 0 {
-			queue = append(queue, id)
+func (m Match) empty() bool {
+	return m.Players[0] == 0 && m.Players[1] == 0
+}
+
+func (m Match) full() bool {
+	return m.Players[0] != 0 && m.Players[1] != 0
+}
+
+func (m Match) result(players [2]*seat) (loser int, over bool) {
+	if players[0] == nil || players[1] == nil {
+		return -1, true
+	}
+	first, second := players[0].result, players[1].result
+	reported := [2]bool{first.Match == m.Number, second.Match == m.Number}
+	conceded := [2]bool{reported[0] && first.Winner == 2, reported[1] && second.Winner == 1}
+	if conceded[0] != conceded[1] {
+		return slices.Index(conceded[:], true), true
+	}
+	undecided := reported[0] && first.Winner == 0 || reported[1] && second.Winner == 0
+	return -1, undecided || reported[0] && reported[1]
+}
+
+func findSeat(members []seat, id uint64) *seat {
+	for i := range members {
+		if members[i].id == id {
+			return &members[i]
+		}
+	}
+	return nil
+}
+
+func (r *room) matchOf(id uint64) *Match {
+	for i := range r.matches {
+		if id != 0 && slices.Contains(r.matches[i].Players[:], id) {
+			return &r.matches[i]
+		}
+	}
+	return nil
+}
+
+func (r *room) used() (count int) {
+	for _, m := range r.matches {
+		if !m.empty() {
+			count++
+		}
+	}
+	return count
+}
+
+func (r *room) players() int {
+	count := len(r.line)
+	for _, m := range r.matches {
+		for _, id := range m.Players {
+			if id != 0 {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+func (r *room) tidy(members []seat) {
+	stays := func(id uint64) bool {
+		s := findSeat(members, id)
+		return s != nil && !s.watching
+	}
+	for i := range r.matches {
+		m := &r.matches[i]
+		for j, id := range m.Players {
+			if !m.Playing && !stays(id) {
+				m.Players[j] = 0
+			}
+		}
+	}
+	var line []uint64
+	for _, id := range r.line {
+		if stays(id) && r.matchOf(id) == nil && !slices.Contains(line, id) {
+			line = append(line, id)
 		}
 	}
 	for _, s := range members {
-		if !s.watching && !slices.Contains(queue, s.id) {
-			queue = append(queue, s.id)
+		if !s.watching && r.matchOf(s.id) == nil && !slices.Contains(line, s.id) {
+			line = append(line, s.id)
 		}
 	}
-	return queue
+	r.line = line
 }
 
-func (r *room) moveToBack(index int) {
-	id := r.queue[index]
-	if len(r.queue) > 2 {
-		r.queue[index] = r.queue[2]
-		r.queue = append(slices.Delete(r.queue, 2, 3), id)
-	}
-}
-
-func (r *room) finish(players [2]*seat) {
-	if players[0] == nil || players[1] == nil {
-		r.playing = false
-		return
-	}
-	first, second := players[0].result, players[1].result
-	reported := [2]bool{first.Match == r.match, second.Match == r.match}
-	conceded := [2]bool{reported[0] && first.Winner == 2, reported[1] && second.Winner == 1}
-	if conceded[0] != conceded[1] {
-		r.playing = false
-		r.moveToBack(slices.Index(conceded[:], true))
-		return
-	}
-	if reported[0] && first.Winner == 0 || reported[1] && second.Winner == 0 {
-		r.playing = false
-		return
-	}
-	if reported[0] && reported[1] {
-		r.playing = false
+func (r *room) finish(members []seat) {
+	for i := range r.matches {
+		m := &r.matches[i]
+		if !m.Playing {
+			continue
+		}
+		loser, over := m.result([2]*seat{findSeat(members, m.Players[0]), findSeat(members, m.Players[1])})
+		if !over {
+			continue
+		}
+		m.Playing = false
+		m.Number = r.nextNumber()
+		if loser >= 0 {
+			r.replace(m, loser)
+		}
 	}
 }
 
-func (k *roomKeeper) update(r room, members []seat, now time.Time) room {
-	find := func(id uint64) *seat {
-		for i := range members {
-			if members[i].id == id {
-				return &members[i]
+func (r *room) nextNumber() int {
+	r.last++
+	return r.last
+}
+
+func (r *room) replace(m *Match, index int) {
+	if len(r.line) > 0 {
+		r.line = append(r.line, m.Players[index])
+		m.Players[index], r.line = r.line[0], r.line[1:]
+	}
+}
+
+func (r *room) fill() {
+	for i := range r.matches {
+		m := &r.matches[i]
+		if m.Playing || m.empty() {
+			continue
+		}
+		if m.Players[0] == 0 {
+			m.Players[0], m.Players[1] = m.Players[1], 0
+		}
+		if m.Players[1] == 0 && len(r.line) > 0 {
+			m.Players[1], r.line = r.line[0], r.line[1:]
+		}
+	}
+}
+
+func (r *room) dissolve(m *Match) {
+	var players []uint64
+	for _, id := range m.Players {
+		if id != 0 {
+			players = append(players, id)
+		}
+	}
+	r.line = append(players, r.line...)
+	*m = Match{}
+}
+
+func (r *room) arrange(maxMatches int) {
+	r.fill()
+	for i := len(r.matches) - 1; i >= 0; i-- {
+		m := &r.matches[i]
+		if !m.Playing && !m.empty() && (r.used() > maxMatches || !m.full() && r.used() > 1) {
+			r.dissolve(m)
+		}
+	}
+	r.fill()
+	for i := range r.matches {
+		waiting := len(r.line)
+		if r.matches[i].empty() && r.used() < maxMatches && (waiting >= 2 || waiting == 1 && r.used() == 0) {
+			r.matches[i] = Match{Number: r.nextNumber(), Players: [2]uint64{r.line[0]}}
+			r.line = r.line[1:]
+			r.fill()
+		}
+	}
+}
+
+func (k *roomKeeper) update(r room, members []seat, maxMatches int, now time.Time) room {
+	r.tidy(members)
+	r.finish(members)
+	r.tidy(members)
+	r.arrange(maxMatches)
+	for i := range r.matches {
+		m := &r.matches[i]
+		if m.Playing || !m.full() {
+			k.turns[i] = turn{}
+			continue
+		}
+		next := turn{match: *m}
+		for j, id := range m.Players {
+			next.ready[j] = findSeat(members, id).ready == m.Number
+		}
+		if next.ready[0] && next.ready[1] {
+			m.Playing = true
+			k.turns[i] = turn{}
+			continue
+		}
+		if next != k.turns[i] {
+			k.turns[i], k.since[i] = next, now
+		}
+		if len(r.line) > 0 && now.Sub(k.since[i]) >= seatTimeout {
+			index := 0
+			if next.ready[0] {
+				index = 1
 			}
+			r.replace(m, index)
+			k.turns[i] = turn{}
 		}
-		return nil
-	}
-	if r.playing {
-		r.finish([2]*seat{find(r.queue[0]), find(r.queue[1])})
-	}
-	if r.playing {
-		r.queue = r.seats(members)
-		return r
-	}
-	r.queue = r.seats(members)
-	if len(r.queue) < 2 {
-		k.turn = turn{}
-		return r
-	}
-	next := turn{match: r.match, first: r.queue[0], second: r.queue[1]}
-	for i := range next.ready {
-		next.ready[i] = find(r.queue[i]).ready == r.match+1
-	}
-	if next.ready[0] && next.ready[1] {
-		r.match++
-		r.playing = true
-		k.turn = turn{}
-		return r
-	}
-	if next != k.turn {
-		k.turn, k.since = next, now
-	}
-	if len(r.queue) > 2 && now.Sub(k.since) >= seatTimeout {
-		index := 0
-		if next.ready[0] {
-			index = 1
-		}
-		r.moveToBack(index)
-		k.turn = turn{}
 	}
 	return r
 }

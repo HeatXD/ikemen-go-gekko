@@ -73,8 +73,9 @@ func ListenRoom() (link *netlink.Link, maxSpectators int, err error) {
 			return
 		}
 		state := decodeRoom(lobbyData(lobby.id, roomKey))
-		if state.playing {
-			t.room, t.opponent = lobby.id, state.queue[1]
+		me := uint64(C.steam_id())
+		if match := state.matchOf(me); match != nil && match.Playing && match.Players[0] == me {
+			t.room, t.opponent = lobby.id, match.Players[1]
 			maxSpectators = int(C.steam_lobby_limit(t.room)) - 2
 		}
 	}) {

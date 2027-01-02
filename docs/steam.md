@@ -26,6 +26,10 @@ The first two players in a room play when both are ready. The others watch, and 
 The winner stays and the next in line replaces the loser. Quitting a match counts as losing it. When
 others are waiting, a player who is not ready within 30 seconds moves to the back of the line.
 
+The owner of the room can set **Matches at once** to 1, 2 or 3. The next two in line then get a match of
+their own, and everyone else chooses which match to watch. Whoever is watching when their turn comes goes
+back to the room.
+
 **Spectate only** takes a player out of the line, so they watch every match until they pick **Join the line**.
 
 Friends can join from an invite or from the Steam friends list. Accepting an invite works from the

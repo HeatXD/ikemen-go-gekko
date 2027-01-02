@@ -8,14 +8,15 @@ import (
 )
 
 type spectator struct {
-	link    *netlink.Link
-	header  *ReplayHeader
-	index   int
-	segment *netSegment
-	session *netSession
-	asked   bool
-	early   map[int]netFrame
-	ends    map[int]int
+	roomMatch int
+	link      *netlink.Link
+	header    *ReplayHeader
+	index     int
+	segment   *netSegment
+	session   *netSession
+	asked     bool
+	early     map[int]netFrame
+	ends      map[int]int
 }
 
 func newSpectator(host string, port int) (*spectator, error) {

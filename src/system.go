@@ -798,7 +798,7 @@ func (s *System) eventUpdate() bool {
 		v.Activate = false
 	}
 	s.window.pollEvents()
-	if s.gameMode != "" && !s.netplay() && steam.HasInvite() {
+	if s.gameMode != "" && !s.netplay() && steam.HasInvite() || s.calledToPlay() {
 		s.esc = true
 	}
 	s.gameEnd = s.window.shouldClose()
@@ -1655,13 +1655,17 @@ func (s *System) netplay() bool {
 	return s.rollback.session != nil || s.netConnection != nil || s.replayFile != nil
 }
 
+func (s *System) calledToPlay() bool {
+	return s.replayFile != nil && s.replayFile.watch != nil && steam.CalledFrom(s.replayFile.watch.roomMatch)
+}
+
 func (s *System) usesRollbackMatch() bool {
 	return s.netplay() || s.cfg.Netplay.Rollback.DesyncTestFrames > 0
 }
 
 func (s *System) escExit() bool {
 	return s.esc && (!s.sel.gameParams.PauseMenu || !s.cfg.Config.EscOpensMenu ||
-		(!s.netplay() && steam.HasInvite()) || (s.motif.AttractMode.Enabled && s.credits == 0))
+		(!s.netplay() && steam.HasInvite()) || s.calledToPlay() || (s.motif.AttractMode.Enabled && s.credits == 0))
 }
 
 func (s *System) matchOver() bool {

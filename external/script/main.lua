@@ -3268,7 +3268,7 @@ end
 -- Returns whether the connection succeeded, whether it failed because the host is full, the error, and whether the player cancelled it.
 function main.f_connect(server, str, watch, roomMatch)
 	if watch then
-		if not enterSpectate(server) then
+		if not enterSpectate(server, roomMatch) then
 			return false, false, getSessionWarning()
 		end
 	elseif not enterNetPlay(server, roomMatch ~= nil) then
@@ -3279,9 +3279,8 @@ function main.f_connect(server, str, watch, roomMatch)
 		local err, full = getConnectionError()
 		local ended = false
 		if roomMatch ~= nil then
-			local room = getSteamRoom()
 			timer = timer + 1
-			ended = not room.playing or room.match ~= roomMatch or timer > 30 * 60
+			ended = not rooms.isPlaying(roomMatch) or timer > 30 * 60
 		end
 		local cancel = esc() or getInput(-1, motif.title_info.menu.cancel.key)
 		if err ~= '' or ended or cancel or roomMatch == nil and main.f_hasInvite() then

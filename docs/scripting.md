@@ -62,10 +62,11 @@ Requests return an error text, which is empty when all is well. The answer comes
 | `steamRoomSearch()` | Look for public rooms. |
 | `getSteamRooms()` | The rooms found, and whether it is still searching. |
 | `steamRoomJoin(id)`, `steamRoomLeave()` | Join or leave. |
-| `getSteamRoom()` | The current room with its `members`, and an error text. |
+| `getSteamRoom()` | The current room with its `matches` and `members`, and an error text. |
 | `steamRoomReady(true)` | Ready for the next match. |
+| `steamRoomMatches(count)` | The owner sets how many matches run at once, up to `3`. |
 | `steamRoomWatch(true)` | Only watch, or stand in line again with `false`. |
-| `steamRoomResult(match, winner)` | Both players report who won: `1`, `2`, or `0` for nobody. |
+| `steamRoomResult(number, winner)` | Both players report who won: `1`, `2`, or `0` for nobody. |
 | `steamRoomInvite()` | Open the Steam invite window. |
 | `hasSteamInvite()`, `takeSteamInvite()` | Check for an accepted invite, then get its room ID. |
 
@@ -78,12 +79,12 @@ if getSteamID() ~= '' then
 end
 ```
 
-When `getSteamRoom()` says `playing`, the first two members connect to each other. Members with `watching` set never play. The second argument
-marks it as a room match:
+Each entry in `matches` has a `number`, two `players` and `playing`. When `playing` is set, its players
+connect to each other. The second argument of `enterNetPlay` marks it as a room match:
 
-- The first member hosts with `enterNetPlay('steam', true)`.
-- The second joins with `enterNetPlay('steam:' .. members[1].id, true)`.
-- The others watch with `enterSpectate('steam:' .. members[1].id)`.
+- The first player hosts with `enterNetPlay('steam', true)`.
+- The second joins with `enterNetPlay('steam:' .. match.players[1], true)`.
+- Others can watch with `enterSpectate('steam:' .. match.players[1], match.number)`.
 
 Then wait for `connected()`, call `synchronize()` and `main.f_enterSyncedMenu()`.
 `external/script/rooms.lua` is the complete room screen.

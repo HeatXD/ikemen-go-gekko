@@ -15,19 +15,30 @@ const (
 	Public
 )
 
+const MaxMatches = 3
+
 type Member struct {
 	ID       uint64
 	Name     string
 	Ready    bool
 	Watching bool
+	Match    int
+	Seat     int
+}
+
+type Match struct {
+	Number  int
+	Playing bool
+	Players [2]uint64
 }
 
 type Room struct {
-	ID      uint64
-	Owner   uint64
-	Match   int
-	Playing bool
-	Members []Member
+	ID         uint64
+	Owner      uint64
+	Limit      int
+	MaxMatches int
+	Matches    [MaxMatches]Match
+	Members    []Member
 }
 
 type FoundRoom struct {

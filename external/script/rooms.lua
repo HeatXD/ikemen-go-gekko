@@ -2,7 +2,6 @@ local rooms = {}
 
 local finishTimeout = 3 * 60
 local searchInterval = 5 * 60
-local visibleRows = 11
 local topLayer = 2
 local bright = {255, 255, 255}
 local dim = {150, 150, 150}
@@ -63,7 +62,7 @@ local function draw(title, rows, footer)
 		if row.selected then
 			drawText('>', 34, row.y, 1, bright)
 		end
-		drawText(fitText(row.left, row.middle and 130 or 170), 44, row.y, 1, color)
+		drawText(fitText(row.left, row.middle and 130 or row.wide and 240 or 170), 44, row.y, 1, color)
 		if row.center ~= nil then
 			drawText(fitText(row.center, 280), 160, row.y, 0, color)
 		end
@@ -126,19 +125,35 @@ local function olderRoom(a, b)
 	return #a < #b or #a == #b and a < b
 end
 
-local function findSeat(room)
-	for i, member in ipairs(room.members) do
-		if member.id == getSteamID() then
-			return member.watching and math.max(i, 3) or i
+local function findMember(room, id)
+	for _, member in ipairs(room.members) do
+		if member.id == id then
+			return member
 		end
 	end
 	return nil
 end
 
-local function isWatching(room)
-	for _, member in ipairs(room.members) do
-		if member.id == getSteamID() then
-			return member.watching
+local function memberName(room, id)
+	local member = findMember(room, id)
+	return member and member.name or ''
+end
+
+local function runningMatches(room)
+	local running = {}
+	for _, match in ipairs(room.matches) do
+		if match.playing then
+			table.insert(running, match)
+		end
+	end
+	return running
+end
+
+function rooms.isPlaying(number)
+	local room = getSteamRoom()
+	for _, match in ipairs(runningMatches(room)) do
+		if match.number == number then
+			return true
 		end
 	end
 	return false
@@ -154,19 +169,20 @@ local function countPlayers(room)
 	return count
 end
 
-local function playMatch(room, seat)
-	local opponent = room.members[1]
+local function playMatch(room, match, seat)
+	local host, guest = match.players[1], match.players[2]
+	local watch = seat == 0
 	local connected, _, err, cancel
 	main.f_default()
 	main.roomWinner = nil
 	main.roomQuitter = nil
 	if seat == 1 then
-		connected, _, err, cancel = main.f_connect('steam', room.members[2].name, false, room.match)
+		connected, _, err, cancel = main.f_connect('steam', memberName(room, guest), false, match.number)
 	else
-		connected, _, err, cancel = main.f_connect('steam:' .. opponent.id, opponent.name, seat > 2, room.match)
+		connected, _, err, cancel = main.f_connect('steam:' .. host, memberName(room, host), watch, match.number)
 	end
 	if connected then
-		main.replayActive = seat > 2
+		main.replayActive = watch
 		if synchronize() then
 			main.f_enterSyncedMenu()
 		end
@@ -179,7 +195,7 @@ local function playMatch(room, seat)
 		end
 		err = getSessionWarning()
 	end
-	if seat <= 2 then
+	if not watch then
 		local winner = main.roomWinner
 		if not connected then
 			winner = cancel and 3 - seat or 0
@@ -188,7 +204,7 @@ local function playMatch(room, seat)
 		elseif winner == nil then
 			winner = err == '' and 3 - seat or seat
 		end
-		steamRoomResult(room.match, winner)
+		steamRoomResult(match.number, winner)
 	end
 	replayStop()
 	exitNetPlay()
@@ -199,31 +215,32 @@ local function playMatch(room, seat)
 	return err or ''
 end
 
-local function status(room, seat, member)
+local function status(room, member)
 	if member.watching then
 		return label('roomwatching')
+	elseif member.match == 0 then
+		return label('roomwaiting')
+	elseif room.matches[member.match].playing then
+		return label('roomplaying')
 	end
-	if seat <= 2 then
-		if room.playing then
-			return label('roomplaying')
-		end
-		return label(member.ready and 'roomready' or 'roomnotready')
-	end
-	return label('roomwaiting')
+	return label(member.ready and 'roomready' or 'roomnotready')
 end
 
-local function memberRows(room)
+local function memberRows(room, visible)
 	local rows = {}
 	for i, member in ipairs(room.members) do
-		if i == visibleRows and #room.members > visibleRows then
+		if i == visible and #room.members > visible then
 			table.insert(rows, {y = 34 + i * 12, left = label('roommore', #room.members - i + 1), dim = true})
 			break
 		end
+		local place = member.watching and '-' or member.match > 0 and 'P' .. member.seat or i
+		local match = member.match > 0 and room.maxMatches > 1 and label('roommatch', member.match) or nil
 		table.insert(rows, {
 			y = 34 + i * 12,
-			left = (member.watching and '-' or (i <= 2 and 'P' or '') .. i) .. '  ' .. member.name,
-			right = status(room, i, member),
-			dim = member.watching or i > 2,
+			left = place .. '  ' .. member.name,
+			middle = match,
+			right = status(room, member),
+			dim = member.match == 0,
 		})
 	end
 	return rows
@@ -247,7 +264,7 @@ local function joinRoom(visit, id)
 	visit.id, visit.own = id, id == nil
 	visit.message, visit.lastMatch = '', nil
 	visit.entered, visit.ready, visit.found = false, false, false
-	visit.item, visit.timer = 1, 0
+	visit.item, visit.timer, visit.seen = nil, 0, {}
 	if visit.own then
 		visit.err = steamRoomCreate(visit.type, visit.quick)
 	else
@@ -275,18 +292,41 @@ local function currentRoom(visit)
 	return room
 end
 
-local function startMatch(visit, room, seat)
-	visit.lastMatch = room.match
-	if seat <= 2 and not visit.entered then
-		steamRoomResult(room.match, 3 - seat)
-	else
-		visit.message = playMatch(room, seat)
+local function startMatch(visit, room, me)
+	local match = room.matches[me.match]
+	if match == nil or not match.playing or match.number == visit.lastMatch then
+		return false
 	end
+	visit.lastMatch = match.number
+	if visit.entered then
+		visit.message = playMatch(room, match, me.seat)
+	else
+		steamRoomResult(match.number, 3 - me.seat)
+	end
+	return true
 end
 
-local function lookForOpponent(visit, room, seat)
+local function watchMatch(visit, room, me)
+	if me.match > 0 then
+		return false
+	end
+	local running = runningMatches(room)
+	local only = #running == 1 and not visit.seen[running[1].number] and running[1] or nil
+	for _, match in ipairs(running) do
+		visit.seen[match.number] = true
+	end
+	local match = visit.watch or only
+	visit.watch = nil
+	if match == nil then
+		return false
+	end
+	visit.message = playMatch(room, match, 0)
+	return true
+end
+
+local function lookForOpponent(visit, room, me)
 	visit.timer = visit.timer + 1
-	if not visit.quick or seat ~= 1 or countPlayers(room) ~= 1 then
+	if not visit.quick or #room.members ~= 1 or me.watching then
 		visit.found = false
 		return
 	end
@@ -300,68 +340,119 @@ local function lookForOpponent(visit, room, seat)
 	end
 end
 
-local function roomActions(room, seat)
-	local actions = {}
-	if room.playing then
-		if seat > 2 then
-			table.insert(actions, 'roomwatch')
+local actionHandlers = {
+	ready = function(_, _, me)
+		steamRoomReady(not me.ready)
+	end,
+	watch = function(visit, _, _, match)
+		visit.watch = match
+	end,
+	line = function(visit, _, me)
+		if me.watching then
+			visit.ready = false
 		end
-	elseif seat <= 2 then
-		table.insert(actions, room.members[seat].ready and 'roomunready' or 'roomgetready')
+		if not steamRoomWatch(not me.watching) then
+			visit.message = label('roomwatchfull')
+		end
+	end,
+	matches = function(_, room)
+		steamRoomMatches(room.maxMatches % math.min(#room.matches, math.floor(room.limit / 2)) + 1)
+	end,
+	invite = function(visit)
+		if not steamRoomInvite() then
+			visit.message = label('roomoverlay')
+		end
+	end,
+}
+
+local function roomActions(room, me)
+	local actions = {}
+	local running = runningMatches(room)
+	local own = room.matches[me.match]
+	if me.match == 0 then
+		for _, match in ipairs(running) do
+			local text = label('roomwatch')
+			if #running > 1 then
+				text = label('roomwatchmatch', memberName(room, match.players[1]), memberName(room, match.players[2]))
+			end
+			table.insert(actions, {name = 'watch' .. match.number, kind = 'watch', text = text, match = match})
+		end
+	elseif not own.playing then
+		table.insert(actions, {name = 'ready', text = label(me.ready and 'roomunready' or 'roomgetready')})
 	end
-	if not room.playing or seat > 2 then
-		table.insert(actions, isWatching(room) and 'roomjoinline' or 'roomspectate')
+	if own == nil or not own.playing then
+		table.insert(actions, {name = 'line', text = label(me.watching and 'roomjoinline' or 'roomspectate')})
 	end
-	table.insert(actions, 'roominvitefriends')
-	table.insert(actions, 'roomleave')
+	if room.owner == me.id and room.limit >= 4 then
+		table.insert(actions, {name = 'matches', text = label('roommatches', room.maxMatches)})
+	end
+	table.insert(actions, {name = 'invite', text = label('roominvitefriends')})
+	table.insert(actions, {name = 'leave', text = label('roomleave')})
 	return actions
 end
 
-local function drawRoom(visit, room, seat, actions)
-	local rows = memberRows(room)
+local function selectedAction(visit, actions)
+	local item
 	for i, action in ipairs(actions) do
-		table.insert(rows, {y = 170 + i * 12, left = label(action), selected = i == visit.item, dim = i ~= visit.item})
+		if action.name == visit.item then
+			item = i
+		end
+	end
+	if item == nil then
+		visit.item = nil
+		for i, action in ipairs(actions) do
+			if item == nil and (action.name == 'ready' or action.kind == 'watch' or action.name == 'invite') then
+				item = i
+			end
+		end
+	end
+	local moved = moveCursor(item, #actions)
+	if moved ~= item then
+		visit.item = actions[moved].name
+	end
+	return moved
+end
+
+local function drawRoom(visit, room, me, actions, item)
+	local top = 218 - (#actions - 1) * 12
+	local rows = memberRows(room, math.floor((top - 46) / 12))
+	for i, action in ipairs(actions) do
+		table.insert(rows, {y = top + (i - 1) * 12, left = action.text, wide = true, selected = i == item, dim = i ~= item})
 	end
 	local footer = visit.message
 	if footer == '' and countPlayers(room) < 2 then
-		footer = label(visit.quick and seat == 1 and 'roomquickwait' or 'roomalone')
+		footer = label(visit.quick and not me.watching and 'roomquickwait' or 'roomalone')
 	end
 	draw(label('roomtitle'), rows, footer)
 end
 
-local function runAction(visit, action)
+local function runAction(visit, room, me, action)
 	visit.message = ''
-	if action == 'roomwatch' then
-		visit.lastMatch = nil
-	elseif action == 'roomspectate' or action == 'roomjoinline' then
-		steamRoomWatch(action == 'roomspectate')
-	elseif action == 'roominvitefriends' then
-		if not steamRoomInvite() then
-			visit.message = label('roomoverlay')
-		end
-	elseif action ~= 'roomleave' then
-		steamRoomReady(action == 'roomgetready')
+	if action.name == 'leave' then
+		return false
 	end
-	return action ~= 'roomleave'
+	actionHandlers[action.kind or action.name](visit, room, me, action.match)
+	return true
 end
 
-local function stayInRoom(visit, room, seat)
-	if visit.quick and not visit.ready then
+local function stayInRoom(visit, room, me)
+	if visit.quick and not visit.ready and me.match > 0 then
 		steamRoomReady(true)
+		visit.ready = true
 	end
-	visit.ready = true
-	if room.playing and room.match ~= visit.lastMatch then
-		startMatch(visit, room, seat)
-	end
+	local played = startMatch(visit, room, me) or watchMatch(visit, room, me)
 	visit.entered = true
-	lookForOpponent(visit, room, seat)
-	local actions = roomActions(room, seat)
-	visit.item = moveCursor(visit.item, #actions)
-	drawRoom(visit, room, seat, actions)
+	if played then
+		return true
+	end
+	lookForOpponent(visit, room, me)
+	local actions = roomActions(room, me)
+	local item = selectedAction(visit, actions)
+	drawRoom(visit, room, me, actions, item)
 	if cancelled() then
 		return false
 	end
-	return not confirmed() or runAction(visit, actions[visit.item])
+	return not confirmed() or runAction(visit, room, me, actions[item])
 end
 
 function rooms.enter(options)
@@ -374,15 +465,15 @@ function rooms.enter(options)
 	while staying do
 		followInvite(visit)
 		local room = currentRoom(visit)
-		local seat = findSeat(room)
+		local me = findMember(room, getSteamID())
 		if visit.err ~= '' then
 			failed = visit.err
 			staying = false
-		elseif room.id == '' or seat == nil then
+		elseif room.id == '' or me == nil then
 			draw(label('roomtitle'), {}, label('roomenter'))
 			staying = not cancelled()
 		else
-			staying = stayInRoom(visit, room, seat)
+			staying = stayInRoom(visit, room, me)
 		end
 	end
 	steamRoomLeave()

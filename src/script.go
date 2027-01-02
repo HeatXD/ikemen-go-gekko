@@ -2482,6 +2482,8 @@ func systemScriptInit(l *lua.LState) {
 		/*Connect to a host as a spectator. Use `connected` to wait until the host accepts.
 		@function enterSpectate
 		@tparam string host Host address (IP or hostname), or `steam:` and a Steam ID.
+		@tparam[opt=0] int match Number of a match in the current Steam room. Watching stops when it
+		  is the local player's turn in another match.
 		@treturn boolean success `false` if the connection could not be started.*/
 		sys.sessionWarning = ""
 		sys.chars = [len(sys.chars)][]*Char{}
@@ -2489,6 +2491,9 @@ func systemScriptInit(l *lua.LState) {
 		if err != nil {
 			sys.sessionWarning = err.Error()
 		} else {
+			if !nilArg(l, 2) {
+				watch.roomMatch = int(numArg(l, 2))
+			}
 			sys.replayFile = &ReplayFile{index: -1, watch: watch}
 		}
 		l.Push(lua.LBool(err == nil))
