@@ -33,8 +33,8 @@ back to the room.
 **Spectate only** takes a player out of the line, so they watch every match until they pick **Join the line**.
 
 Friends can join from an invite or from the Steam friends list. Accepting an invite works from the
-menus, during offline matches, and when the game is not running yet. The number of players in a room is
-2 plus `Spectators` in the `save/config.ini` of the player who opened it.
+menus, during offline matches, and when the game is not running yet. A room has two places
+for each match at once, plus `Spectators` in the `save/config.ini` of the player who opened it.
 
 Games are told apart by their engine version and a hash of their game files. Rooms of other games or older
 copies are not listed, and an invite to one shows an error.

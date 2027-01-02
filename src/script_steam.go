@@ -93,7 +93,8 @@ func steamScriptInit(l *lua.LState) {
 		return 2
 	})
 	luaRegister(l, "steamRoomCreate", func(*lua.LState) int {
-		/*Create a Steam room with space for both players and all spectators.
+		/*Create a Steam room with space for two players and all spectators. It grows when
+		  `steamRoomMatches` allows more matches.
 		@function steamRoomCreate
 		@tparam string type `public`, `friends` or `invite`.
 		@tparam[opt=false] boolean quick Marks the room as opened by quick match.
@@ -104,7 +105,7 @@ func steamScriptInit(l *lua.LState) {
 			l.RaiseError("\nInvalid room type: %s\n", strArg(l, 1))
 		}
 		quick := !nilArg(l, 2) && boolArg(l, 2)
-		l.Push(errorString(steam.CreateRoom(kind, netPlayers+sys.cfg.Netplay.Spectators, roomGame(), quick)))
+		l.Push(errorString(steam.CreateRoom(kind, sys.cfg.Netplay.Spectators, roomGame(), quick)))
 		return 1
 	})
 	luaRegister(l, "steamRoomInvite", func(*lua.LState) int {

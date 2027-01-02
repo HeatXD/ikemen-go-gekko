@@ -52,6 +52,7 @@ void steam_set_lobby_data(uint64_t lobby, const char *key, const char *value);
 const char *steam_lobby_data(uint64_t lobby, const char *key);
 int steam_lobby_size(uint64_t lobby);
 int steam_lobby_limit(uint64_t lobby);
+void steam_set_lobby_limit(uint64_t lobby, int limit);
 uint64_t steam_lobby_member(uint64_t lobby, int index);
 uint64_t steam_lobby_owner(uint64_t lobby);
 void steam_set_member_data(uint64_t lobby, const char *key, const char *value);

@@ -15,7 +15,10 @@ const (
 	Public
 )
 
-const MaxMatches = 3
+const (
+	MaxMatches   = 3
+	matchPlayers = 2
+)
 
 type Member struct {
 	ID       uint64

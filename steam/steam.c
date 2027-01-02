@@ -182,6 +182,7 @@ typedef struct {
 	X(int, SteamAPI_ISteamMatchmaking_GetNumLobbyMembers, (void *, uint64_t)) \
 	X(uint64_t, SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex, (void *, uint64_t, int)) \
 	X(int, SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit, (void *, uint64_t)) \
+	X(bool, SteamAPI_ISteamMatchmaking_SetLobbyMemberLimit, (void *, uint64_t, int)) \
 	X(uint64_t, SteamAPI_ISteamMatchmaking_GetLobbyOwner, (void *, uint64_t)) \
 	X(void, SteamAPI_ISteamMatchmaking_SetLobbyMemberData, (void *, uint64_t, const char *, const char *)) \
 	X(const char *, SteamAPI_ISteamMatchmaking_GetLobbyMemberData, (void *, uint64_t, uint64_t, const char *)) \
@@ -437,6 +438,10 @@ uint64_t steam_lobby_member(uint64_t lobby, int index) {
 
 int steam_lobby_limit(uint64_t lobby) {
 	return SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit(SteamAPI_SteamMatchmaking_v009(), lobby);
+}
+
+void steam_set_lobby_limit(uint64_t lobby, int limit) {
+	SteamAPI_ISteamMatchmaking_SetLobbyMemberLimit(SteamAPI_SteamMatchmaking_v009(), lobby, limit);
 }
 
 uint64_t steam_lobby_owner(uint64_t lobby) {

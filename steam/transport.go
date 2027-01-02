@@ -76,16 +76,13 @@ func ListenRoom() (link *netlink.Link, maxSpectators int, err error) {
 		me := uint64(C.steam_id())
 		if match := state.matchOf(me); match != nil && match.Playing && match.Players[0] == me {
 			t.room, t.opponent = lobby.id, match.Players[1]
-			maxSpectators = int(C.steam_lobby_limit(t.room)) - 2
+			maxSpectators = roomSize(MaxMatches, spectators(t.room)) - matchPlayers
 		}
 	}) {
 		return nil, 0, ErrNotRunning
 	}
 	if t.room == 0 {
 		return nil, 0, errors.New("the room has no match to play")
-	}
-	if maxSpectators < 0 {
-		maxSpectators = 0
 	}
 	link, err = t.listen(maxSpectators)
 	return link, maxSpectators, err

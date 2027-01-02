@@ -12,7 +12,7 @@ func Update() {}
 
 func ID() uint64 { return 0 }
 
-func CreateRoom(kind RoomType, size int, game string, quick bool) error { return ErrNotRunning }
+func CreateRoom(kind RoomType, spectators int, game string, quick bool) error { return ErrNotRunning }
 
 func JoinRoom(id uint64, game string, quick bool) error { return ErrNotRunning }
 

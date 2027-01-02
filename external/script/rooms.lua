@@ -356,7 +356,7 @@ local actionHandlers = {
 		end
 	end,
 	matches = function(_, room)
-		steamRoomMatches(room.maxMatches % math.min(#room.matches, math.floor(room.limit / 2)) + 1)
+		steamRoomMatches(room.maxMatches % #room.matches + 1)
 	end,
 	invite = function(visit)
 		if not steamRoomInvite() then
@@ -383,7 +383,7 @@ local function roomActions(room, me)
 	if own == nil or not own.playing then
 		table.insert(actions, {name = 'line', text = label(me.watching and 'roomjoinline' or 'roomspectate')})
 	end
-	if room.owner == me.id and room.limit >= 4 then
+	if room.owner == me.id then
 		table.insert(actions, {name = 'matches', text = label('roommatches', room.maxMatches)})
 	end
 	table.insert(actions, {name = 'invite', text = label('roominvitefriends')})

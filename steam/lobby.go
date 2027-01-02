@@ -20,21 +20,21 @@ import (
 )
 
 const (
-	gameKey    = "game"
-	nameKey    = "name"
-	pingKey    = "ping"
-	quickKey   = "quick"
-	roomKey    = "room"
-	readyKey   = "ready"
-	watchKey   = "watch"
-	matchesKey = "matches"
-	resultKey  = "result"
+	gameKey       = "game"
+	nameKey       = "name"
+	pingKey       = "ping"
+	quickKey      = "quick"
+	roomKey       = "room"
+	readyKey      = "ready"
+	watchKey      = "watch"
+	matchesKey    = "matches"
+	spectatorsKey = "spectators"
+	resultKey     = "result"
 
 	enterNotFound = 2
 	enterDenied   = 3
 	enterFull     = 4
 
-	maxLobbySize  = 250
 	maxFoundRooms = 50
 	maxNameLength = 64
 	pingTextSize  = 1024
@@ -42,30 +42,28 @@ const (
 )
 
 type lobbyState struct {
-	id        C.uint64_t
-	call      C.uint64_t
-	target    C.uint64_t
-	hosting   bool
-	game      string
-	quick     bool
-	err       error
-	invite    uint64
-	search    C.uint64_t
-	found     []FoundRoom
-	keeper    roomKeeper
-	managed   time.Time
-	announced string
+	id         C.uint64_t
+	call       C.uint64_t
+	target     C.uint64_t
+	hosting    bool
+	game       string
+	quick      bool
+	spectators int
+	err        error
+	invite     uint64
+	search     C.uint64_t
+	found      []FoundRoom
+	keeper     roomKeeper
+	managed    time.Time
+	announced  string
 }
 
 var lobby lobbyState
 
-func CreateRoom(kind RoomType, size int, game string, quick bool) error {
-	if size > maxLobbySize {
-		size = maxLobbySize
-	}
+func CreateRoom(kind RoomType, spectators int, game string, quick bool) error {
 	return lobby.start(true, func() C.uint64_t {
-		lobby.game, lobby.quick = game, quick
-		return C.steam_create_lobby(C.int(kind), C.int(size))
+		lobby.game, lobby.quick, lobby.spectators = game, quick, spectators
+		return C.steam_create_lobby(C.int(kind), C.int(roomSize(1, spectators)))
 	})
 }
 
@@ -112,7 +110,7 @@ func SetReady(ready bool) {
 
 func SetWatching(watching bool) (accepted bool) {
 	call(func() {
-		if lobby.id == 0 || watching && lobby.otherWatchers() >= int(C.steam_lobby_limit(lobby.id))-2 {
+		if lobby.id == 0 || watching && lobby.otherWatchers() >= spectators(lobby.id) {
 			return
 		}
 		accepted = true
@@ -249,6 +247,7 @@ func (s *lobbyState) handle(event *C.steam_event) {
 		s.id, s.call = event.lobby, 0
 		if s.hosting {
 			setLobbyData(s.id, gameKey, s.game)
+			setLobbyData(s.id, spectatorsKey, strconv.Itoa(s.spectators))
 			s.managed = time.Time{}
 			s.manage()
 		} else if lobbyData(s.id, gameKey) != s.game {
@@ -291,6 +290,7 @@ func (s *lobbyState) manage() {
 	if lobbyData(s.id, quickKey) != quick {
 		setLobbyData(s.id, quickKey, quick)
 	}
+	s.resize()
 	var members []seat
 	for _, id := range lobbyMembers(s.id) {
 		ready, _ := strconv.Atoi(memberData(s.id, id, readyKey))
@@ -300,6 +300,20 @@ func (s *lobbyState) manage() {
 	if after := s.keeper.update(decodeRoom(before), members, maxMatches(s.id), time.Now()).encode(); after != before {
 		setLobbyData(s.id, roomKey, after)
 	}
+}
+
+func (s *lobbyState) resize() {
+	size := roomSize(maxMatches(s.id), spectators(s.id))
+	if members := int(C.steam_lobby_size(s.id)); size < members {
+		size = members
+	}
+	if int(C.steam_lobby_limit(s.id)) != size {
+		C.steam_set_lobby_limit(s.id, C.int(size))
+	}
+}
+
+func roomSize(matches, spectators int) int {
+	return matches*matchPlayers + spectators
 }
 
 func (s *lobbyState) current() Room {
@@ -348,6 +362,11 @@ func maxMatches(id C.uint64_t) int {
 	if count > MaxMatches {
 		return MaxMatches
 	}
+	return count
+}
+
+func spectators(id C.uint64_t) int {
+	count, _ := strconv.Atoi(lobbyData(id, spectatorsKey))
 	return count
 }
 
