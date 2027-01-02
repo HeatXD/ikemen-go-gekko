@@ -2,6 +2,7 @@ local rooms = {}
 
 local finishTimeout = 3 * 60
 local searchInterval = 5 * 60
+local awayTimeout = 30 * 60
 local topLayer = 2
 local bright = {255, 255, 255}
 local dim = {150, 150, 150}
@@ -263,7 +264,8 @@ local function joinRoom(visit, id)
 	steamRoomLeave()
 	visit.id, visit.own = id, id == nil
 	visit.message, visit.lastMatch = '', nil
-	visit.entered, visit.ready, visit.found = false, false, false
+	visit.entered, visit.found = false, false
+	visit.ready, visit.readied, visit.away = visit.quick, nil, 0
 	visit.item, visit.timer, visit.seen = nil, 0, {}
 	if visit.own then
 		visit.err = steamRoomCreate(visit.type, visit.quick)
@@ -298,6 +300,7 @@ local function startMatch(visit, room, me)
 		return false
 	end
 	visit.lastMatch = match.number
+	visit.ready = false
 	if visit.entered then
 		visit.message = playMatch(room, match, me.seat)
 	else
@@ -320,8 +323,47 @@ local function watchMatch(visit, room, me)
 	if match == nil then
 		return false
 	end
-	visit.message = playMatch(room, match, 0)
+	local err = playMatch(room, match, 0)
+	if err ~= '' then
+		visit.message = err
+	end
 	return true
+end
+
+local function keepReady(visit, room, me)
+	local match = room.matches[me.match]
+	if visit.ready and match ~= nil and not match.playing and match.number ~= visit.readied then
+		steamRoomReady(true)
+		visit.readied = match.number
+	end
+end
+
+local function blocksOpponent(room, me)
+	local match = room.matches[me.match]
+	if match == nil or match.playing or me.ready then
+		return false
+	end
+	local opponent = findMember(room, match.players[3 - me.seat])
+	if opponent == nil or not opponent.ready then
+		return false
+	end
+	local others = false
+	for _, member in ipairs(room.members) do
+		if member.match == 0 and not member.watching then
+			return false
+		end
+		others = others or member.match > 0 and member.match ~= me.match
+	end
+	return others
+end
+
+local function stepAside(visit, room, me)
+	visit.away = blocksOpponent(room, me) and visit.away + 1 or 0
+	if visit.away >= awayTimeout then
+		visit.away = 0
+		steamRoomWatch(true, true)
+		visit.message = label('roomaway')
+	end
 end
 
 local function lookForOpponent(visit, room, me)
@@ -341,17 +383,18 @@ local function lookForOpponent(visit, room, me)
 end
 
 local actionHandlers = {
-	ready = function(_, _, me)
-		steamRoomReady(not me.ready)
+	ready = function(visit, room, me)
+		visit.ready = not me.ready
+		visit.readied = room.matches[me.match].number
+		steamRoomReady(visit.ready)
 	end,
 	watch = function(visit, _, _, match)
 		visit.watch = match
 	end,
 	line = function(visit, _, me)
-		if me.watching then
-			visit.ready = false
-		end
-		if not steamRoomWatch(not me.watching) then
+		if steamRoomWatch(not me.watching) then
+			visit.ready, visit.readied = me.watching and visit.quick, nil
+		else
 			visit.message = label('roomwatchfull')
 		end
 	end,
@@ -436,15 +479,13 @@ local function runAction(visit, room, me, action)
 end
 
 local function stayInRoom(visit, room, me)
-	if visit.quick and not visit.ready and me.match > 0 then
-		steamRoomReady(true)
-		visit.ready = true
-	end
+	keepReady(visit, room, me)
 	local played = startMatch(visit, room, me) or watchMatch(visit, room, me)
 	visit.entered = true
 	if played then
 		return true
 	end
+	stepAside(visit, room, me)
 	lookForOpponent(visit, room, me)
 	local actions = roomActions(room, me)
 	local item = selectedAction(visit, actions)

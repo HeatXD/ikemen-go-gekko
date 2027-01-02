@@ -167,8 +167,9 @@ func steamScriptInit(l *lua.LState) {
 		/*Choose whether the local player only watches the matches in the room or stands in line to play.
 		@function steamRoomWatch
 		@tparam boolean watching
+		@tparam[opt=false] boolean force Watch even when all places for spectators are taken.
 		@treturn boolean accepted `false` when all places for spectators are taken.*/
-		l.Push(lua.LBool(steam.SetWatching(boolArg(l, 1))))
+		l.Push(lua.LBool(steam.SetWatching(boolArg(l, 1), !nilArg(l, 2) && boolArg(l, 2))))
 		return 1
 	})
 	luaRegister(l, "takeSteamInvite", func(*lua.LState) int {

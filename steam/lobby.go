@@ -108,9 +108,9 @@ func SetReady(ready bool) {
 	})
 }
 
-func SetWatching(watching bool) (accepted bool) {
+func SetWatching(watching, force bool) (accepted bool) {
 	call(func() {
-		if lobby.id == 0 || watching && lobby.otherWatchers() >= spectators(lobby.id) {
+		if lobby.id == 0 || watching && !force && lobby.otherWatchers() >= spectators(lobby.id) {
 			return
 		}
 		accepted = true

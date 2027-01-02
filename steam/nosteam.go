@@ -22,7 +22,7 @@ func CurrentRoom() (Room, error) { return Room{}, ErrNotRunning }
 
 func SetReady(ready bool) {}
 
-func SetWatching(watching bool) bool { return false }
+func SetWatching(watching, force bool) bool { return false }
 
 func SetMaxMatches(count int) {}
 
