@@ -11,7 +11,7 @@ yourself, run the build script with `BUILD_STEAM=no`.
 2. Copy the library for your platform from `sdk/redistributable_bin` next to the game:
    `win64/steam_api64.dll`, `linux64/libsteam_api.so` or `osx/libsteam_api.dylib`. On a Mac, "next to
    the game" is the folder that holds the app, or `Contents/Frameworks` inside it.
-3. While developing, put your app ID in a `steam_appid.txt` next to the game. Do not ship that file.
+3. While developing, put your app ID (480 if you dont have an ID yet) in a `steam_appid.txt` next to the game. Do not ship that file.
    A game started from Steam does not need it.
 
 ## Rooms
